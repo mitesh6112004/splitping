@@ -21,7 +21,7 @@ export interface ISimplifiedTransaction {
   amount: number;
 }
 
-const roundToTwo = (num: number): number => {
+export const roundToTwo = (num: number): number => {
   return Math.round((num + Number.EPSILON) * 100) / 100;
 };
 
