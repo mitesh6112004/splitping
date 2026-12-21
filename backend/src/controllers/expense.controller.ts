@@ -34,7 +34,7 @@ export const createExpense = async (
     }
 
     const totalAmount = roundToTwo(Number(amount));
-    if (totalAmount <= 0) {
+    if (isNaN(totalAmount) || totalAmount <= 0) {
       res.status(400).json({ message: "Amount must be greater than zero" });
       return;
     }
@@ -45,19 +45,45 @@ export const createExpense = async (
       return;
     }
 
-    const isMember = group.members.some(
-      (memberId) => String(memberId) === userId,
+    const memberSet = new Set(
+      group.members.map((memberId) => String(memberId)),
     );
-    if (!isMember) {
+    if (!memberSet.has(userId)) {
       res.status(403).json({ message: "Access denied, not a group member" });
       return;
     }
 
+    // Validate paidBy array
     const paidByList = paidBy as PaidByInput[];
+    if (!Array.isArray(paidByList) || paidByList.length === 0) {
+      res.status(400).json({ message: "At least one payer is required" });
+      return;
+    }
+
+    const paidByUserIds = new Set<string>();
+    for (const item of paidByList) {
+      const payerId = String(item.user);
+      const payerAmount = Number(item.amount);
+      if (!memberSet.has(payerId)) {
+        res.status(400).json({ message: "All payers must be group members" });
+        return;
+      }
+      if (paidByUserIds.has(payerId)) {
+        res.status(400).json({ message: "Duplicate user in paidBy list" });
+        return;
+      }
+      if (isNaN(payerAmount) || payerAmount <= 0) {
+        res
+          .status(400)
+          .json({ message: "Each payer amount must be greater than zero" });
+        return;
+      }
+      paidByUserIds.add(payerId);
+    }
+
     const paidTotal = roundToTwo(
       paidByList.reduce((sum, item) => sum + Number(item.amount), 0),
     );
-
     if (paidTotal !== totalAmount) {
       res
         .status(400)
@@ -65,6 +91,7 @@ export const createExpense = async (
       return;
     }
 
+    // Validate splits array
     const splitList = splits as SplitInput[];
     if (!Array.isArray(splitList) || splitList.length === 0) {
       res
@@ -73,12 +100,41 @@ export const createExpense = async (
       return;
     }
 
+    const splitUserIds = new Set<string>();
+    for (const item of splitList) {
+      const participantId = String(item.user);
+      if (!memberSet.has(participantId)) {
+        res
+          .status(400)
+          .json({ message: "All split participants must be group members" });
+        return;
+      }
+      if (splitUserIds.has(participantId)) {
+        res.status(400).json({ message: "Duplicate user in splits list" });
+        return;
+      }
+      splitUserIds.add(participantId);
+    }
+
     let computedSplits: { user: string; amount: number }[] = [];
 
     if (splitType === "EQUAL") {
-      const userIds = splitList.map((item) => item.user);  
+      const userIds = splitList.map((item) => String(item.user));
       const equalAmounts = calculateEqualSplits(totalAmount, userIds);
+      computedSplits = equalAmounts.map((entry) => ({
+        user: entry.userId,
+        amount: entry.amount,
+      }));
     } else if (splitType === "EXACT") {
+      for (const item of splitList) {
+        const share = Number(item.amount);
+        if (isNaN(share) || share <= 0) {
+          res.status(400).json({
+            message: "Each exact split amount must be greater than zero",
+          });
+          return;
+        }
+      }
       const splitTotal = roundToTwo(
         splitList.reduce((sum, item) => sum + Number(item.amount || 0), 0),
       );
@@ -89,10 +145,19 @@ export const createExpense = async (
         return;
       }
       computedSplits = splitList.map((item) => ({
-        user: item.user,
+        user: String(item.user),
         amount: roundToTwo(Number(item.amount || 0)),
       }));
     } else if (splitType === "PERCENTAGE") {
+      for (const item of splitList) {
+        const pct = Number(item.percentage);
+        if (isNaN(pct) || pct <= 0) {
+          res.status(400).json({
+            message: "Each percentage split must be greater than zero",
+          });
+          return;
+        }
+      }
       const percentTotal = roundToTwo(
         splitList.reduce((sum, item) => sum + Number(item.percentage || 0), 0),
       );
@@ -101,7 +166,7 @@ export const createExpense = async (
         return;
       }
       computedSplits = splitList.map((item) => ({
-        user: item.user,
+        user: String(item.user),
         amount: roundToTwo((totalAmount * Number(item.percentage || 0)) / 100),
       }));
     } else {
@@ -114,7 +179,7 @@ export const createExpense = async (
       title: String(title).trim(),
       totalAmount,
       paidBy: paidByList.map((item) => ({
-        user: item.user,
+        user: String(item.user),
         amount: roundToTwo(Number(item.amount)),
       })),
       splitType,
@@ -190,6 +255,13 @@ export const deleteExpense = async (
     );
     if (!isMember) {
       res.status(403).json({ message: "Access denied, not a group member" });
+      return;
+    }
+
+    if (String(expense.createdBy) !== userId) {
+      res
+        .status(403)
+        .json({ message: "Only the expense creator can delete it" });
       return;
     }
 
