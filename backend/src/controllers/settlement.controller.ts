@@ -30,7 +30,7 @@ export const createSettlement = async (
     }
 
     const settleAmount = roundToTwo(Number(amount));
-    if (settleAmount <= 0) {
+    if (isNaN(settleAmount) || settleAmount <= 0) {
       res.status(400).json({ message: "Amount must be greater than zero" });
       return;
     }
@@ -55,6 +55,22 @@ export const createSettlement = async (
 
     if (!isFromMember || !isToMember) {
       res.status(403).json({ message: "Both users must be group members" });
+      return;
+    }
+
+    // Prevent duplicate pending settlement between same users in the same group
+    const existingPending = await Settlement.findOne({
+      group: groupId,
+      from: userId,
+      to: toUser,
+      status: "PENDING",
+    });
+
+    if (existingPending) {
+      res.status(409).json({
+        message:
+          "A pending settlement request already exists for this recipient",
+      });
       return;
     }
 
@@ -112,8 +128,8 @@ export const confirmSettlement = async (
     settlement.status = status;
     await settlement.save();
 
-    await settlement.populate("fromUser", "name email upiId");
-    await settlement.populate("toUser", "name email upiId");
+    await settlement.populate("from", "name email upiId");
+    await settlement.populate("to", "name email upiId");
 
     res.status(200).json({ settlement });
   } catch {
@@ -144,8 +160,8 @@ export const getGroupSettlements = async (
     }
 
     const settlements = await Settlement.find({ group: groupId })
-      .populate("fromUser", "name email upiId")
-      .populate("toUser", "name email upiId")
+      .populate("from", "name email upiId")
+      .populate("to", "name email upiId")
       .sort({ createdAt: -1 });
 
     res.status(200).json({ settlements });
