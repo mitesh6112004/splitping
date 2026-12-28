@@ -3,6 +3,7 @@ import { Expense } from "../models/expense.model.js";
 import { Group } from "../models/group.model.js";
 import { AuthRequest } from "../middlewares/auth.middleware.js";
 import { calculateEqualSplits, roundToTwo } from "../utils/splitEngine.js";
+import { io } from "../server.js";
 
 interface PaidByInput {
   user: string;
@@ -190,6 +191,8 @@ export const createExpense = async (
     await expense.populate("paidBy.user", "name email");
     await expense.populate("splits.user", "name email");
 
+    io.to(`group:${groupId}`).emit("expense:created", { expense });
+
     res.status(201).json({ expense });
   } catch {
     res.status(500).json({ message: "Server error while creating expense" });
@@ -266,6 +269,12 @@ export const deleteExpense = async (
     }
 
     await expense.deleteOne();
+
+    io.to(`group:${expense.group}`).emit("expense:deleted", {
+      expenseId: String(expense._id),
+      groupId: String(expense.group),
+    });
+
     res.status(200).json({ message: "Expense deleted successfully" });
   } catch {
     res.status(500).json({ message: "Server error while deleting expense" });
