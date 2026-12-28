@@ -8,6 +8,7 @@ import {
   simplifyDebts,
   roundToTwo,
 } from "../utils/splitEngine.js";
+import { io } from "../server.js";
 
 export const createSettlement = async (
   req: AuthRequest,
@@ -85,6 +86,8 @@ export const createSettlement = async (
     await settlement.populate("from", "name email upiId");
     await settlement.populate("to", "name email upiId");
 
+    io.to(`group:${groupId}`).emit("settlement:created", { settlement });
+
     res.status(201).json({ settlement });
   } catch {
     res.status(500).json({ message: "Server error while creating settlement" });
@@ -130,6 +133,10 @@ export const confirmSettlement = async (
 
     await settlement.populate("from", "name email upiId");
     await settlement.populate("to", "name email upiId");
+
+    io.to(`group:${settlement.group}`).emit("settlement:updated", {
+      settlement,
+    });
 
     res.status(200).json({ settlement });
   } catch {
