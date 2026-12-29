@@ -3,6 +3,8 @@ import { Server } from "socket.io";
 import app from "./app/app.js";
 import { config } from "./config/config.js";
 import { connectDB } from "./config/db.js";
+import { socketAuth } from "./middlewares/socketAuth.middleware.js";
+import { registerGroupEvents } from "./sockets/group.socket.js";
 
 
 const server = http.createServer(app);
@@ -13,18 +15,12 @@ export const io = new Server(server, {
   },
 });
 
+io.use(socketAuth);
+
 io.on("connection", (socket) => {
   console.log("User connected:", socket.id);
 
-  socket.on("join_group", (groupId: string) => {
-    if (!groupId) return;
-    socket.join(`group:${groupId}`);
-  });
-
-  socket.on("leave_group", (groupId: string) => {
-    if (!groupId) return;
-    socket.leave(`group:${groupId}`);
-  });
+  registerGroupEvents(socket);
 
   socket.on("disconnect", () => {
     console.log("User disconnected:", socket.id);
