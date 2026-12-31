@@ -111,91 +111,87 @@ export const login = async (req: Request, res: Response): Promise<void> => {
 };
 
 // Refresh access token
-export const refresh = async (
-    req: Request,
-    res: Response
-): Promise<void> => {
-    try {
-        const token = req.cookies?.refreshToken;
+export const refresh = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const token = req.cookies?.refreshToken;
 
-        if (typeof token !== "string" || !token) {
-            res.status(401).json({
-                message: "Refresh token missing"
-            });
-            return;
-        }
-
-        const decoded = jwt.verify(
-            token,
-            config.JWT_REFRESH_SECRET,
-            {
-                algorithms: ["HS256"]
-            }
-        );
-
-        if (
-            typeof decoded === "string" ||
-            typeof decoded.userId !== "string" ||
-            typeof decoded.tokenVersion !== "number"
-        ) {
-            res.status(401).json({
-                message: "Invalid refresh token"
-            });
-            return;
-        }
-
-        const user = await User.findById(
-            decoded.userId
-        ).select("+refreshTokenHash");
-
-        // Hash incoming refresh token
-        const incomingTokenHash = hashToken(token);
-
-        if (
-            !user ||
-            user.refreshTokenHash !== incomingTokenHash ||
-            user.tokenVersion !== decoded.tokenVersion
-        ) {
-            res.status(401).json({
-                message: "Invalid refresh token"
-            });
-            return;
-        }
-
-        user.tokenVersion += 1;
-
-        const userId = String(user._id);
-
-        const newAccessToken = generateAccessToken(
-            userId,
-            user.tokenVersion
-        );
-
-        const newRefreshToken = generateRefreshToken(
-            userId,
-            user.tokenVersion
-        );
-
-        // Store new refresh token hash
-        user.refreshTokenHash = hashToken(newRefreshToken);
-
-        await user.save();
-
-        res.cookie(
-            "refreshToken",
-            newRefreshToken,
-            refreshCookieOptions
-        );
-
-        res.status(200).json({
-            accessToken: newAccessToken
-        });
-
-    } catch {
-        res.status(401).json({
-            message: "Refresh token expired or invalid"
-        });
+    if (typeof token !== "string" || !token) {
+      res.status(401).json({
+        message: "Refresh token missing",
+      });
+      return;
     }
+
+    const decoded = jwt.verify(token, config.JWT_REFRESH_SECRET, {
+      algorithms: ["HS256"],
+    });
+
+    if (
+      typeof decoded === "string" ||
+      typeof decoded.userId !== "string" ||
+      typeof decoded.tokenVersion !== "number"
+    ) {
+      res.status(401).json({
+        message: "Invalid refresh token",
+      });
+      return;
+    }
+
+    const incomingTokenHash = hashToken(token);
+
+    const newTokenVersion = decoded.tokenVersion + 1;
+
+    const newAccessToken = generateAccessToken(decoded.userId, newTokenVersion);
+
+    const newRefreshToken = generateRefreshToken(
+      decoded.userId,
+      newTokenVersion,
+    );
+
+    // Atomic refresh token rotation
+    const updatedUser = await User.findOneAndUpdate(
+      {
+        _id: decoded.userId,
+        refreshTokenHash: incomingTokenHash,
+        tokenVersion: decoded.tokenVersion,
+      },
+      {
+        $inc: {
+          tokenVersion: 1,
+        },
+        $set: {
+          refreshTokenHash: hashToken(newRefreshToken),
+        },
+      },
+      {
+        new: true,
+      },
+    );
+
+    if (!updatedUser) {
+      res.status(401).json({
+        message: "Invalid refresh token",
+      });
+      return;
+    }
+
+    res.cookie("refreshToken", newRefreshToken, refreshCookieOptions);
+
+    res.status(200).json({
+      accessToken: newAccessToken,
+    });
+  } catch (error) {
+    if (error instanceof jwt.JsonWebTokenError) {
+      res.status(401).json({
+        message: "Refresh token expired or invalid",
+      });
+      return;
+    }
+
+    res.status(500).json({
+      message: "Server error during token refresh",
+    });
+  }
 };
 
 // Logout
