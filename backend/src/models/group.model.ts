@@ -1,6 +1,7 @@
 import mongoose, { Schema, Document, Types } from "mongoose";
 
 export interface IGroup extends Document {
+  settlementLockUntil?: Date;
   name: string;
   description?: string;
   createdBy: Types.ObjectId;
@@ -12,6 +13,7 @@ export interface IGroup extends Document {
 
 const groupSchema = new Schema<IGroup>(
   {
+    settlementLockUntil: { type: Date, select: false },
     name: {
       type: String,
       required: true,

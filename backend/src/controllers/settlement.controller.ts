@@ -1,3 +1,4 @@
+import { isId } from "../utils/validation.js";
 import { Response } from "express";
 import { Settlement } from "../models/settlement.model.js";
 import { Expense } from "../models/expense.model.js";
@@ -6,9 +7,71 @@ import { AuthRequest } from "../middlewares/auth.middleware.js";
 import {
   calculateNetBalances,
   simplifyDebts,
-  roundToTwo,
+  isMoney,
 } from "../utils/splitEngine.js";
 import { io } from "../server.js";
+
+async function groupBalances(groupId: string) {
+  const expenses = await Expense.find({ group: groupId });
+  const confirmedSettlements = await Settlement.find({
+    group: groupId,
+    status: "CONFIRMED",
+  });
+
+  return calculateNetBalances(
+    expenses.map((expense) => ({
+      paidBy: expense.paidBy.map((p) => ({
+        userId: String(p.user),
+        amount: p.amount,
+      })),
+      splits: expense.splits.map((s) => ({
+        userId: String(s.user),
+        amount: s.amount,
+      })),
+    })),
+    confirmedSettlements.map((s) => ({
+      from: String(s.from),
+      to: String(s.to),
+      amount: s.amount,
+      status: s.status,
+    })),
+  );
+}
+
+// Serialize settlement checks and writes even on standalone MongoDB.
+// The expiry releases a lock if the server stops mid-request.
+async function lockGroup(groupId: string) {
+  const until = new Date(Date.now() + 60000);
+  const group = await Group.findOneAndUpdate(
+    { _id: groupId, $or: [
+      { settlementLockUntil: null },
+      { settlementLockUntil: { $lte: new Date() } },
+    ] },
+    { $set: { settlementLockUntil: until } },
+    { timestamps: false },
+  );
+  if (!group) return null;
+  return () => Group.updateOne(
+    { _id: groupId, settlementLockUntil: until },
+    { $unset: { settlementLockUntil: 1 } },
+    { timestamps: false },
+  );
+}
+
+async function canPay(group: string, from: string, to: string, amount: number, reservePending: boolean) {
+  if (!isMoney(amount)) return false;
+  const balances = await groupBalances(group);
+  let debt = Math.round(-(balances[from] ?? 0) * 100);
+  let credit = Math.round((balances[to] ?? 0) * 100);
+  if (reservePending) {
+    const pending = await Settlement.find({ group, status: "PENDING" });
+    for (const payment of pending) {
+      if (String(payment.from) === from) debt -= Math.round(payment.amount * 100);
+      if (String(payment.to) === to) credit -= Math.round(payment.amount * 100);
+    }
+  }
+  return Math.round(amount * 100) <= Math.min(debt, credit);
+}
 
 export const createSettlement = async (
   req: AuthRequest,
@@ -21,22 +84,16 @@ export const createSettlement = async (
       return;
     }
 
-    const { groupId, toUser, amount } = req.body;
+    const { groupId, toUser, amount } = req.body ?? {};
 
-    if (!groupId || !toUser || !amount) {
+    if (!isId(groupId) || !isId(toUser) || !isMoney(amount)) {
       res
         .status(400)
-        .json({ message: "Group, recipient, and amount are required" });
+        .json({ message: "Provide valid IDs and a positive amount in whole paise" });
       return;
     }
 
-    const settleAmount = roundToTwo(Number(amount));
-    if (isNaN(settleAmount) || settleAmount <= 0) {
-      res.status(400).json({ message: "Amount must be greater than zero" });
-      return;
-    }
-
-    if (String(toUser) === userId) {
+    if (toUser.toLowerCase() === userId) {
       res.status(400).json({ message: "Cannot settle payment with yourself" });
       return;
     }
@@ -51,7 +108,7 @@ export const createSettlement = async (
       (memberId) => String(memberId) === userId,
     );
     const isToMember = group.members.some(
-      (memberId) => String(memberId) === String(toUser),
+      (memberId) => String(memberId) === toUser.toLowerCase(),
     );
 
     if (!isFromMember || !isToMember) {
@@ -59,29 +116,26 @@ export const createSettlement = async (
       return;
     }
 
-    // Prevent duplicate pending settlement between same users in the same group
-    const existingPending = await Settlement.findOne({
-      group: groupId,
-      from: userId,
-      to: toUser,
-      status: "PENDING",
-    });
-
-    if (existingPending) {
-      res.status(409).json({
-        message:
-          "A pending settlement request already exists for this recipient",
-      });
+    const unlock = await lockGroup(groupId);
+    if (!unlock) {
+      res.status(409).json({ message: "Settlement in progress, please retry" });
       return;
     }
-
-    const settlement = await Settlement.create({
-      group: groupId,
-      from: userId,
-      to: toUser,
-      amount: settleAmount,
-      status: "PENDING",
-    });
+    let settlement;
+    try {
+      const pair = { group: groupId, from: userId, to: toUser };
+      if (await Settlement.exists({ ...pair, status: "PENDING" })) {
+        res.status(409).json({ message: "Settlement already pending" });
+        return;
+      }
+      if (!(await canPay(groupId, userId, toUser.toLowerCase(), amount, true))) {
+        res.status(400).json({ message: "Amount exceeds outstanding balance" });
+        return;
+      }
+      settlement = await Settlement.create({ ...pair, amount });
+    } finally {
+      await unlock();
+    }
 
     await settlement.populate("from", "name email upiId");
     await settlement.populate("to", "name email upiId");
@@ -101,14 +155,18 @@ export const confirmSettlement = async (
   try {
     const userId = req.userId;
     const { settlementId } = req.params;
-    const { status } = req.body;
+    if (!isId(settlementId)) {
+      res.status(400).json({ message: "Invalid settlementId" });
+      return;
+    }
+    const { status } = req.body ?? {};
 
     if (status !== "CONFIRMED" && status !== "REJECTED") {
       res.status(400).json({ message: "Status must be CONFIRMED or REJECTED" });
       return;
     }
 
-    const settlement = await Settlement.findById(settlementId);
+    let settlement = await Settlement.findById(settlementId);
     if (!settlement) {
       res.status(404).json({ message: "Settlement not found" });
       return;
@@ -121,15 +179,33 @@ export const confirmSettlement = async (
       return;
     }
 
-    if (settlement.status !== "PENDING") {
-      res
-        .status(400)
-        .json({ message: "Settlement has already been processed" });
+    const groupId = String(settlement.group);
+    const unlock = await lockGroup(groupId);
+    if (!unlock) {
+      res.status(409).json({ message: "Settlement in progress, please retry" });
       return;
     }
-
-    settlement.status = status;
-    await settlement.save();
+    try {
+      const pending = { _id: settlementId, to: userId, status: "PENDING" } as const;
+      settlement = await Settlement.findOne(pending);
+      if (!settlement) {
+        res.status(409).json({ message: "Settlement already processed" });
+        return;
+      }
+      if (status === "CONFIRMED" && !(await canPay(
+        groupId, String(settlement.from), String(settlement.to), settlement.amount, false,
+      ))) {
+        res.status(400).json({ message: "Amount exceeds outstanding balance" });
+        return;
+      }
+      settlement = await Settlement.findOneAndUpdate(pending, { status }, { returnDocument: "after" });
+      if (!settlement) {
+        res.status(409).json({ message: "Settlement already processed" });
+        return;
+      }
+    } finally {
+      await unlock();
+    }
 
     await settlement.populate("from", "name email upiId");
     await settlement.populate("to", "name email upiId");
@@ -204,31 +280,7 @@ export const getGroupBalances = async (
       return;
     }
 
-    const expenses = await Expense.find({ group: groupId });
-    const confirmedSettlements = await Settlement.find({
-      group: groupId,
-      status: "CONFIRMED",
-    });
-
-    const netBalances = calculateNetBalances(
-      expenses.map((expense) => ({
-        paidBy: expense.paidBy.map((p) => ({
-          userId: String(p.user),
-          amount: p.amount,
-        })),
-        splits: expense.splits.map((s) => ({
-          userId: String(s.user),
-          amount: s.amount,
-        })),
-      })),
-      confirmedSettlements.map((s) => ({
-        from: String(s.from),
-        to: String(s.to),
-        amount: s.amount,
-        status: s.status,
-      })),
-    );
-
+    const netBalances = await groupBalances(String(groupId));
     const simplifiedTransactions = simplifyDebts(netBalances);
 
     res.status(200).json({
