@@ -1,3 +1,4 @@
+import { isId, isText } from "../utils/validation.js";
 import crypto from "crypto";
 import { Response } from "express";
 import { Group } from "../models/group.model.js";
@@ -73,9 +74,9 @@ export const joinGroup = async (
   res: Response,
 ): Promise<void> => {
   try {
-    const { inviteCode } = req.body;
+    const { inviteCode } = req.body ?? {};
 
-    if (!inviteCode || !String(inviteCode).trim()) {
+    if (!isText(inviteCode)) {
       res.status(400).json({ message: "Invite code is required" });
       return;
     }
@@ -86,28 +87,19 @@ export const joinGroup = async (
       return;
     }
 
-    const group = await Group.findOne({
-      inviteCode: String(inviteCode).trim().toUpperCase(),
-    });
-
-    if (!group) {
-      res.status(404).json({ message: "Invalid invite code" });
-      return;
-    }
-
-    const isAlreadyMember = group.members.some(
-      (memberId) => String(memberId) === userId,
+    const code = inviteCode.trim().toUpperCase();
+    const group = await Group.findOneAndUpdate(
+      { inviteCode: code, members: { $ne: userId } },
+      { $addToSet: { members: userId } },
+      { returnDocument: "after" },
     );
-
-    if (isAlreadyMember) {
-      res
-        .status(409)
-        .json({ message: "You are already a member of this group" });
+    if (!group) {
+      if (await Group.exists({ inviteCode: code })) {
+        res.status(409).json({ message: "You are already a member of this group" });
+      } else {
+        res.status(404).json({ message: "Invalid invite code" });
+      }
       return;
-    }
-
-    group.members.push(userId as never);
-    await group.save();
     await group.populate("members", "name email upiId");
 
     res.status(200).json({ group });
