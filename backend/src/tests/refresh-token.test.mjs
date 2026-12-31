@@ -214,3 +214,31 @@ test("Should reject refresh token after logout", async () => {
 
   assert.equal(response.status, 401);
 });
+
+
+test("Should allow only one concurrent refresh request", async () => {
+  const user = await createUser();
+
+  const oldUser = await getStoredUser(user.email);
+
+  const responses = await Promise.all([
+    authRequest("refresh", {}, user.cookie),
+    authRequest("refresh", {}, user.cookie),
+    authRequest("refresh", {}, user.cookie),
+  ]);
+
+  const successful = responses.filter((response) => response.status === 200);
+
+  const rejected = responses.filter((response) => response.status === 401);
+
+  assert.equal(successful.length, 1);
+  assert.equal(rejected.length, 2);
+
+  const updatedUser = await getStoredUser(user.email);
+
+  assert.equal(updatedUser.tokenVersion, oldUser.tokenVersion + 1);
+
+  const newCookie = getCookie(successful[0]);
+
+  assert.equal(updatedUser.refreshTokenHash, hashToken(getToken(newCookie)));
+});
