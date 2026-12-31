@@ -53,7 +53,7 @@ export const calculateNetBalances = (
   const balances: Record<string, number> = {};
 
   const addBalance = (userId: string, delta: number) => {
-    balances[userId] = roundToTwo((balances[userId] ?? 0) + delta);
+    balances[userId] = (balances[userId] ?? 0) + Math.round(delta * 100);
   };
 
   for (const expense of expenses) {
@@ -71,6 +71,7 @@ export const calculateNetBalances = (
     addBalance(settlement.to, -settlement.amount);
   }
 
+  for (const id of Object.keys(balances)) balances[id] = balances[id]! / 100;
   return balances;
 };
 
@@ -81,10 +82,10 @@ export const simplifyDebts = (
   const creditors: { userId: string; amount: number }[] = [];
 
   for (const [userId, rawBalance] of Object.entries(balances)) {
-    const balance = roundToTwo(rawBalance);
-    if (balance < -0.01) {
+    const balance = Math.round(rawBalance * 100);
+    if (balance < 0) {
       debtors.push({ userId, amount: Math.abs(balance) });
-    } else if (balance > 0.01) {
+    } else if (balance > 0) {
       creditors.push({ userId, amount: balance });
     }
   }
@@ -100,21 +101,21 @@ export const simplifyDebts = (
     const debtor = debtors[i]!;
     const creditor = creditors[j]!;
 
-    const settledAmount = roundToTwo(Math.min(debtor.amount, creditor.amount));
+    const settledAmount = Math.min(debtor.amount, creditor.amount);
 
     if (settledAmount > 0) {
       transactions.push({
         from: debtor.userId,
         to: creditor.userId,
-        amount: settledAmount,
+        amount: settledAmount / 100,
       });
     }
 
-    debtor.amount = roundToTwo(debtor.amount - settledAmount);
-    creditor.amount = roundToTwo(creditor.amount - settledAmount);
+    debtor.amount -= settledAmount;
+    creditor.amount -= settledAmount;
 
-    if (debtor.amount <= 0.01) i++;
-    if (creditor.amount <= 0.01) j++;
+    if (debtor.amount === 0) i++;
+    if (creditor.amount === 0) j++;
   }
 
   return transactions;
