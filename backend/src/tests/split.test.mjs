@@ -1,0 +1,12 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import * as engine from "../utils/splitEngine.ts";
+
+test("#6 largest remainder and stable ties", () => {
+  const split = (total, percentages) => engine.calculatePercentageSplits(total,
+    percentages.map((percentage, i) => ({ user: String(i), percentage })))?.map(s => s.amount);
+  assert.deepEqual(split(0.01, [50, 50]), [0.01, 0]);
+  assert.deepEqual(split(1, [33.33, 33.33, 33.34]), [0.33, 0.33, 0.34]);
+  assert.deepEqual(split(0.02, [25,25,25,25]), [0.01,0.01,0,0]);
+  for (const p of [NaN, Infinity, "50", 49.999, -1]) assert.equal(split(1,[50,p]), undefined);
+});
