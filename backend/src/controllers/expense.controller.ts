@@ -2,7 +2,7 @@ import { Response } from "express";
 import { Expense } from "../models/expense.model.js";
 import { Group } from "../models/group.model.js";
 import { AuthRequest } from "../middlewares/auth.middleware.js";
-import { calculateEqualSplits, roundToTwo } from "../utils/splitEngine.js";
+import { isMoney, calculateEqualSplits, calculatePercentageSplits, roundToTwo } from "../utils/splitEngine.js";
 import { io } from "../server.js";
 
 interface PaidByInput {
@@ -34,8 +34,8 @@ export const createExpense = async (
       return;
     }
 
-    const totalAmount = roundToTwo(Number(amount));
-    if (isNaN(totalAmount) || totalAmount <= 0) {
+    const totalAmount = amount;
+    if (!isMoney(totalAmount)) {
       res.status(400).json({ message: "Amount must be greater than zero" });
       return;
     }
@@ -150,26 +150,12 @@ export const createExpense = async (
         amount: roundToTwo(Number(item.amount || 0)),
       }));
     } else if (splitType === "PERCENTAGE") {
-      for (const item of splitList) {
-        const pct = Number(item.percentage);
-        if (isNaN(pct) || pct <= 0) {
-          res.status(400).json({
-            message: "Each percentage split must be greater than zero",
-          });
-          return;
-        }
-      }
-      const percentTotal = roundToTwo(
-        splitList.reduce((sum, item) => sum + Number(item.percentage || 0), 0),
-      );
-      if (percentTotal !== 100) {
-        res.status(400).json({ message: "Percentages must add up to 100" });
+      const shares = calculatePercentageSplits(totalAmount, splitList);
+      if (!shares) {
+        res.status(400).json({ message: "Positive percentages must add up to 100" });
         return;
       }
-      computedSplits = splitList.map((item) => ({
-        user: String(item.user),
-        amount: roundToTwo((totalAmount * Number(item.percentage || 0)) / 100),
-      }));
+      computedSplits = shares;
     } else {
       res.status(400).json({ message: "Invalid split type" });
       return;

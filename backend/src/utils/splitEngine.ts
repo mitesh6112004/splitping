@@ -119,3 +119,45 @@ export const simplifyDebts = (
 
   return transactions;
 };
+
+// Use the same decimal scale for all percentages, including fractions like 33.333.
+export function calculatePercentageSplits(
+  total: number,
+  splits: { user: string; percentage?: number }[],
+) {
+  if (!isMoney(total)) return null;
+  const decimals: string[] = [];
+  let places = 0;
+  for (const { percentage } of splits) {
+    if (typeof percentage !== "number" || !(percentage > 0 && percentage <= 100)) return null;
+    const decimal = String(percentage);
+    if (decimal.includes("e")) return null;
+    decimals.push(decimal);
+    places = Math.max(places, decimal.split(".")[1]?.length ?? 0);
+  }
+
+  // BigInt keeps multiplication exact even for long decimal percentages.
+  const weights = decimals.map(decimal => {
+    const [whole, fraction = ""] = decimal.split(".");
+    return BigInt(whole + fraction.padEnd(places, "0"));
+  });
+  const hundred = 100n * 10n ** BigInt(places);
+  if (weights.reduce((sum, weight) => sum + weight, 0n) !== hundred) return null;
+
+  const paise = Math.round(total * 100);
+  const shares = weights.map((weight, index) => {
+    const product = BigInt(paise) * weight;
+    return { index, amount: Number(product / hundred), remainder: product % hundred };
+  });
+  const remaining = paise - shares.reduce((sum, share) => sum + share.amount, 0);
+  // Stable sort keeps request order for equal remainders.
+  const ranked = [...shares].sort((a, b) => Number(b.remainder - a.remainder));
+  for (let i = 0; i < remaining; i++) ranked[i]!.amount++;
+  return splits.map(({ user }, i) => ({ user, amount: shares[i]!.amount / 100 }));
+}
+
+export function isMoney(value: unknown): value is number {
+  if (typeof value !== "number" || value <= 0) return false;
+  const paise = Math.round(value * 100);
+  return Number.isSafeInteger(paise) && paise / 100 === value;
+}
