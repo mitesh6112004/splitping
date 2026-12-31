@@ -19,3 +19,13 @@ test("#7 exact shares require valid paise and the exact total", () => {
   assert.equal(match(0.29), false);
   assert.equal(engine.isMoney(1.001), false);
 });
+
+test("#8 reject invalid payer amounts even if rounded sum matches", () => {
+  const paid = (...values) => engine.amountsMatch(1, values.map(amount => ({ amount })));
+  assert.ok(paid(0.1, 0.2, 0.7));
+  for (const value of [0, -1, Infinity, NaN, "1", null, 1.001, 0.99, 1.01]) {
+    assert.equal(paid(value), false);
+  }
+  assert.equal(paid(0, 1), false);
+  assert.equal(paid(0.505, 0.495), false);
+});
