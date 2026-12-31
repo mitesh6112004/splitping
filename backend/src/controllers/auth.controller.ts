@@ -1,3 +1,4 @@
+import { isEmail, isText } from "../utils/validation.js";
 import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
@@ -15,16 +16,17 @@ const refreshCookieOptions = {
 
 export const signup = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { name, email, password, upiId } = req.body;
+    const { name, email, password, upiId } = req.body ?? {};
 
-    if (!name || !email || !password) {
+    if (!isText(name) || !isEmail(email) || !isText(password) ||
+        (upiId !== undefined && typeof upiId !== "string")) {
       res
         .status(400)
         .json({ message: "Name, email, and password are required" });
       return;
     }
 
-    const existingUser = await User.findOne({ email: email.toLowerCase() });
+    const existingUser = await User.findOne({ email: email.trim().toLowerCase() });
     if (existingUser) {
       res.status(409).json({ message: "User already exists with this email" });
       return;
@@ -64,14 +66,14 @@ export const signup = async (req: Request, res: Response): Promise<void> => {
 
 export const login = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body ?? {};
 
-    if (!email || !password) {
+    if (!isEmail(email) || !isText(password)) {
       res.status(400).json({ message: "Email and password are required" });
       return;
     }
 
-    const user = await User.findOne({ email: email.toLowerCase() }).select(
+    const user = await User.findOne({ email: email.trim().toLowerCase() }).select(
       "+password +refreshTokenHash",
     );
 

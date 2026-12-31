@@ -227,6 +227,10 @@ export const getGroupSettlements = async (
   try {
     const userId = req.userId;
     const { groupId } = req.params;
+    if (!isId(groupId)) {
+      res.status(400).json({ message: "Invalid groupId" });
+      return;
+    }
 
     const group = await Group.findById(groupId);
     if (!group) {
@@ -262,6 +266,10 @@ export const getGroupBalances = async (
   try {
     const userId = req.userId;
     const { groupId } = req.params;
+    if (!isId(groupId)) {
+      res.status(400).json({ message: "Invalid groupId" });
+      return;
+    }
 
     const group = await Group.findById(groupId).populate(
       "members",

@@ -13,9 +13,9 @@ export const createGroup = async (
   res: Response,
 ): Promise<void> => {
   try {
-    const { name } = req.body;
+    const { name } = req.body ?? {};
 
-    if (!name || !String(name).trim()) {
+    if (!isText(name)) {
       res.status(400).json({ message: "Group name is required" });
       return;
     }
@@ -100,6 +100,7 @@ export const joinGroup = async (
         res.status(404).json({ message: "Invalid invite code" });
       }
       return;
+    }
     await group.populate("members", "name email upiId");
 
     res.status(200).json({ group });
@@ -114,6 +115,10 @@ export const getGroupById = async (
 ): Promise<void> => {
   try {
     const { groupId } = req.params;
+    if (!isId(groupId)) {
+      res.status(400).json({ message: "Invalid groupId" });
+      return;
+    }
     const userId = req.userId;
 
     const group = await Group.findById(groupId).populate(

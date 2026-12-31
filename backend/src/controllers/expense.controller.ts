@@ -1,3 +1,4 @@
+import { isId, isText } from "../utils/validation.js";
 import { Response } from "express";
 import { Expense } from "../models/expense.model.js";
 import { Group } from "../models/group.model.js";
@@ -27,10 +28,18 @@ export const createExpense = async (
       return;
     }
 
-    const { groupId, title, amount, paidBy, splitType, splits } = req.body;
+    const { groupId, title, amount, paidBy, splitType, splits } = req.body ?? {};
 
-    if (!groupId || !title || !amount || !paidBy || !splitType || !splits) {
-      res.status(400).json({ message: "All expense fields are required" });
+    if (!isId(groupId) || !isText(title) ||
+        !["EQUAL", "EXACT", "PERCENTAGE"].includes(splitType) ||
+        !Array.isArray(paidBy) || !Array.isArray(splits) ||
+        !paidBy.length || !splits.length ||
+        paidBy.some(item => !isId(item?.user) || !isMoney(item.amount)) ||
+        splits.some(item => !isId(item?.user) ||
+          (item.amount !== undefined && !isMoney(item.amount)) ||
+          (item.percentage !== undefined && (!Number.isFinite(item.percentage) ||
+            item.percentage <= 0 || item.percentage > 100)))) {
+      res.status(400).json({ message: "Invalid or missing expense fields" });
       return;
     }
 
@@ -56,14 +65,10 @@ export const createExpense = async (
 
     // Validate paidBy array
     const paidByList = paidBy as PaidByInput[];
-    if (!Array.isArray(paidByList) || paidByList.length === 0) {
-      res.status(400).json({ message: "At least one payer is required" });
-      return;
-    }
 
     const paidByUserIds = new Set<string>();
     for (const item of paidByList) {
-      const payerId = String(item.user);
+      const payerId = item.user.toLowerCase();
       if (!memberSet.has(payerId)) {
         res.status(400).json({ message: "All payers must be group members" });
         return;
@@ -84,16 +89,10 @@ export const createExpense = async (
 
     // Validate splits array
     const splitList = splits as SplitInput[];
-    if (!Array.isArray(splitList) || splitList.length === 0) {
-      res
-        .status(400)
-        .json({ message: "At least one split participant is required" });
-      return;
-    }
 
     const splitUserIds = new Set<string>();
     for (const item of splitList) {
-      const participantId = String(item.user);
+      const participantId = item.user.toLowerCase();
       if (!memberSet.has(participantId)) {
         res
           .status(400)
@@ -110,7 +109,7 @@ export const createExpense = async (
     let computedSplits: { user: string; amount: number }[] = [];
 
     if (splitType === "EQUAL") {
-      const userIds = splitList.map((item) => String(item.user));
+      const userIds = splitList.map((item) => item.user.toLowerCase());
       const equalAmounts = calculateEqualSplits(totalAmount, userIds);
       computedSplits = equalAmounts.map((entry) => ({
         user: entry.userId,
@@ -124,7 +123,7 @@ export const createExpense = async (
         return;
       }
       computedSplits = splitList.map((item) => ({
-        user: String(item.user),
+        user: item.user.toLowerCase(),
         amount: item.amount!,
       }));
     } else if (splitType === "PERCENTAGE") {
@@ -144,7 +143,7 @@ export const createExpense = async (
       title: String(title).trim(),
       totalAmount,
       paidBy: paidByList.map((item) => ({
-        user: String(item.user),
+        user: item.user.toLowerCase(),
         amount: item.amount,
       })),
       splitType,
@@ -170,6 +169,10 @@ export const getGroupExpenses = async (
   try {
     const userId = req.userId;
     const { groupId } = req.params;
+    if (!isId(groupId)) {
+      res.status(400).json({ message: "Invalid groupId" });
+      return;
+    }
 
     const group = await Group.findById(groupId);
     if (!group) {
@@ -204,6 +207,10 @@ export const deleteExpense = async (
   try {
     const userId = req.userId;
     const { expenseId } = req.params;
+    if (!isId(expenseId)) {
+      res.status(400).json({ message: "Invalid expenseId" });
+      return;
+    }
 
     const expense = await Expense.findById(expenseId);
     if (!expense) {
