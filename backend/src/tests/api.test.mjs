@@ -60,6 +60,31 @@ test("#11 concurrent joins add exactly one member", async () => {
   assert.equal(data.group.members.filter(m => m._id === c.id).length, 1);
 });
 
+test("#12 invalid bodies, IDs, arrays, enums and types return 400", async () => {
+  for (const body of [undefined, [], {}, { name: " " }, { name: 1 }]) {
+    assert.equal((await request("groups", a.token, body)).status, 400);
+  }
+  for (const path of ["groups/x", "expenses/group/x", "settlements/group/x/balances",
+    "settlements/group/x"]) {
+    assert.equal((await request(path, a.token, undefined, "GET")).status, 400);
+  }
+  assert.equal((await request("expenses/x", a.token, undefined, "DELETE")).status, 400);
+  assert.equal((await request("auth/login", "", {email: [], password: 1})).status, 400);
+  assert.equal((await request("auth/signup", "", {name:"x", email:"bad", password:"x"})).status, 400);
+  assert.equal((await request("groups/join", a.token, {inviteCode: []})).status, 400);
+  assert.equal((await request("settlements", a.token, {groupId, toUser: {}, amount:1})).status, 400);
+  for (const [id, status] of [["bad","CONFIRMED"], [groupId,"PENDING"]]) {
+    assert.equal((await request("settlements/" + id + "/confirm", a.token, {status}, "PATCH")).status, 400);
+  }
+  for (const patch of [
+    {groupId: "bad"}, {title: " "}, {amount: 1.001}, {amount: "1"}, {splitType: "OTHER"},
+    {paidBy: [null]}, {splits: []}, {splits: [null]}, {paidBy: {}}, {splits: [{user:[a.id]}]},
+    {paidBy: [{user:a.id,amount:0.505},{user:b.id,amount:0.495}]},
+    {splitType:"EXACT",splits:[{user:a.id,amount:0.495},{user:b.id,amount:0.505}]},
+    {splitType:"PERCENTAGE", splits:[{user:b.id,percentage:"100"}]},
+  ]) assert.equal((await request("expenses", a.token, {...expense,...patch})).status, 400);
+});
+
 test("#6-8 API stores matching percentage, exact and multi-payer amounts", async () => {
   const paidBy = [{ user: a.id, amount: 0.1 }, { user: b.id, amount: 0.19 }];
   for (const splitType of ["PERCENTAGE", "EXACT"]) {
