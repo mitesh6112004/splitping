@@ -5,7 +5,7 @@ export interface IUser extends Document {
   email: string;
   password: string;
   upiId?: string;
-  refreshToken?: string;
+  refreshTokenHash?: string;
   tokenVersion: number;
   createdAt: Date;
   updatedAt: Date;
@@ -35,7 +35,7 @@ const userSchema = new Schema<IUser>(
       trim: true,
       default: "",
     },
-    refreshToken: {
+    refreshTokenHash: {
       type: String,
       select: false,
       default: "",
