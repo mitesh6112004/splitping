@@ -29,3 +29,14 @@ test("#8 reject invalid payer amounts even if rounded sum matches", () => {
   assert.equal(paid(0, 1), false);
   assert.equal(paid(0.505, 0.495), false);
 });
+
+test("#9 include one paisa initially and after partial matching", () => {
+  const expenses = [{
+    paidBy: [{ userId: "a", amount: 0.3 }, { userId: "b", amount: 0.01 }],
+    splits: [{ userId: "c", amount: 0.29 }, { userId: "d", amount: 0.02 }],
+  }];
+  const transfers = engine.simplifyDebts(engine.calculateNetBalances(expenses, []));
+  assert.deepEqual(transfers.map(t => t.amount), [0.29, 0.01, 0.01]);
+  const confirmed = transfers.map(t => ({ ...t, status: "CONFIRMED" }));
+  assert.deepEqual(engine.calculateNetBalances(expenses, confirmed), {a:0,b:0,c:0,d:0});
+});
