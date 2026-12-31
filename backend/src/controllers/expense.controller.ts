@@ -2,7 +2,7 @@ import { Response } from "express";
 import { Expense } from "../models/expense.model.js";
 import { Group } from "../models/group.model.js";
 import { AuthRequest } from "../middlewares/auth.middleware.js";
-import { isMoney, amountsMatch, calculateEqualSplits, calculatePercentageSplits, roundToTwo } from "../utils/splitEngine.js";
+import { isMoney, amountsMatch, calculateEqualSplits, calculatePercentageSplits } from "../utils/splitEngine.js";
 import { io } from "../server.js";
 
 interface PaidByInput {
@@ -64,7 +64,6 @@ export const createExpense = async (
     const paidByUserIds = new Set<string>();
     for (const item of paidByList) {
       const payerId = String(item.user);
-      const payerAmount = Number(item.amount);
       if (!memberSet.has(payerId)) {
         res.status(400).json({ message: "All payers must be group members" });
         return;
@@ -73,19 +72,10 @@ export const createExpense = async (
         res.status(400).json({ message: "Duplicate user in paidBy list" });
         return;
       }
-      if (isNaN(payerAmount) || payerAmount <= 0) {
-        res
-          .status(400)
-          .json({ message: "Each payer amount must be greater than zero" });
-        return;
-      }
       paidByUserIds.add(payerId);
     }
 
-    const paidTotal = roundToTwo(
-      paidByList.reduce((sum, item) => sum + Number(item.amount), 0),
-    );
-    if (paidTotal !== totalAmount) {
+    if (!amountsMatch(totalAmount, paidByList)) {
       res
         .status(400)
         .json({ message: "Total paid amount must match expense amount" });
@@ -155,7 +145,7 @@ export const createExpense = async (
       totalAmount,
       paidBy: paidByList.map((item) => ({
         user: String(item.user),
-        amount: roundToTwo(Number(item.amount)),
+        amount: item.amount,
       })),
       splitType,
       splits: computedSplits,
