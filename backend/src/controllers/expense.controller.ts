@@ -2,7 +2,7 @@ import { Response } from "express";
 import { Expense } from "../models/expense.model.js";
 import { Group } from "../models/group.model.js";
 import { AuthRequest } from "../middlewares/auth.middleware.js";
-import { isMoney, calculateEqualSplits, calculatePercentageSplits, roundToTwo } from "../utils/splitEngine.js";
+import { isMoney, amountsMatch, calculateEqualSplits, calculatePercentageSplits, roundToTwo } from "../utils/splitEngine.js";
 import { io } from "../server.js";
 
 interface PaidByInput {
@@ -127,19 +127,7 @@ export const createExpense = async (
         amount: entry.amount,
       }));
     } else if (splitType === "EXACT") {
-      for (const item of splitList) {
-        const share = Number(item.amount);
-        if (isNaN(share) || share <= 0) {
-          res.status(400).json({
-            message: "Each exact split amount must be greater than zero",
-          });
-          return;
-        }
-      }
-      const splitTotal = roundToTwo(
-        splitList.reduce((sum, item) => sum + Number(item.amount || 0), 0),
-      );
-      if (splitTotal !== totalAmount) {
+      if (!amountsMatch(totalAmount, splitList)) {
         res
           .status(400)
           .json({ message: "Exact split amounts must match total amount" });
@@ -147,7 +135,7 @@ export const createExpense = async (
       }
       computedSplits = splitList.map((item) => ({
         user: String(item.user),
-        amount: roundToTwo(Number(item.amount || 0)),
+        amount: item.amount!,
       }));
     } else if (splitType === "PERCENTAGE") {
       const shares = calculatePercentageSplits(totalAmount, splitList);

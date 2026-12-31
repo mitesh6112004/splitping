@@ -161,3 +161,13 @@ export function isMoney(value: unknown): value is number {
   const paise = Math.round(value * 100);
   return Number.isSafeInteger(paise) && paise / 100 === value;
 }
+
+export function amountsMatch(total: number, entries: { amount?: number }[]) {
+  if (!isMoney(total)) return false;
+  let sum = 0;
+  for (const entry of entries) {
+    if (!isMoney(entry?.amount)) return false;
+    sum += Math.round(entry.amount * 100);
+  }
+  return sum === Math.round(total * 100);
+}
