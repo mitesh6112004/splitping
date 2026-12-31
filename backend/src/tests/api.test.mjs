@@ -30,6 +30,27 @@ before(async () => {
     splitType: "EQUAL", splits: [{ user: b.id }] };
 });
 
+test("#10 partial payment, concurrent creation and confirmation, stale debt", async () => {
+  const created = await request("expenses", a.token, expense);
+  assert.equal(created.status, 201);
+  const pay = amount => request("settlements", b.token, { groupId, toUser: a.id, amount });
+  const confirm = (id, status = "CONFIRMED") =>
+    request("settlements/" + id + "/confirm", a.token, { status }, "PATCH");
+  for (const amount of [0, -1, "1", 0.001, 1.01]) assert.equal((await pay(amount)).status, 400);
+  const results = await Promise.all([pay(0.6), pay(0.6)]);
+  assert.deepEqual(results.map(r => r.status).sort(), [201,409]);
+  const id = results.find(r => r.status === 201).data.settlement._id;
+  assert.equal((await pay(0.1)).status, 409);
+  const confirmations = await Promise.all([confirm(id), confirm(id)]);
+  assert.deepEqual(confirmations.map(r => r.status).sort(), [200,409]);
+  assert.equal((await pay(0.41)).status, 400);
+  const rest = await pay(0.4);
+  assert.equal(rest.status, 201);
+  await request("expenses/" + created.data.expense._id, a.token, undefined, "DELETE");
+  assert.equal((await confirm(rest.data.settlement._id)).status, 400);
+  assert.equal((await confirm(rest.data.settlement._id, "REJECTED")).status, 200);
+});
+
 test("#6-8 API stores matching percentage, exact and multi-payer amounts", async () => {
   const paidBy = [{ user: a.id, amount: 0.1 }, { user: b.id, amount: 0.19 }];
   for (const splitType of ["PERCENTAGE", "EXACT"]) {
