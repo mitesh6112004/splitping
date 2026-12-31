@@ -10,3 +10,12 @@ test("#6 largest remainder and stable ties", () => {
   assert.deepEqual(split(0.02, [25,25,25,25]), [0.01,0.01,0,0]);
   for (const p of [NaN, Infinity, "50", 49.999, -1]) assert.equal(split(1,[50,p]), undefined);
 });
+
+test("#7 exact shares require valid paise and the exact total", () => {
+  const match = (...values) => engine.amountsMatch(0.3, values.map(amount => ({ amount })));
+  assert.ok(match(0.1, 0.2));
+  assert.ok(match(0.29, 0.01));
+  assert.equal(match(0.105, 0.195), false);
+  assert.equal(match(0.29), false);
+  assert.equal(engine.isMoney(1.001), false);
+});
