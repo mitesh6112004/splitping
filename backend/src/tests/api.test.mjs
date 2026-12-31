@@ -51,6 +51,15 @@ test("#10 partial payment, concurrent creation and confirmation, stale debt", as
   assert.equal((await confirm(rest.data.settlement._id, "REJECTED")).status, 200);
 });
 
+test("#11 concurrent joins add exactly one member", async () => {
+  const c = await signup();
+  const join = () => request("groups/join", c.token, { inviteCode });
+  const results = await Promise.all([join(), join(), join()]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200,409,409]);
+  const { data } = await request("groups/" + groupId, c.token, undefined, "GET");
+  assert.equal(data.group.members.filter(m => m._id === c.id).length, 1);
+});
+
 test("#6-8 API stores matching percentage, exact and multi-payer amounts", async () => {
   const paidBy = [{ user: a.id, amount: 0.1 }, { user: b.id, amount: 0.19 }];
   for (const splitType of ["PERCENTAGE", "EXACT"]) {
