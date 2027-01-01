@@ -1,3 +1,4 @@
+import { validDay } from "../utils/dates.js";
 import { isId, isText } from "../utils/validation.js";
 import { Response } from "express";
 import { Expense } from "../models/expense.model.js";
@@ -17,6 +18,64 @@ interface SplitInput {
   percentage?: number;
 }
 
+// POST and PATCH use the same checks and always store calculated shares.
+export function prepareFinancials(body: Record<string, unknown>, memberSet: Set<string>) {
+  const { amount: totalAmount, paidBy, splitType, splits } = body;
+  if (!isMoney(totalAmount)) return "Use a positive amount with at most two decimal places";
+  if (!Array.isArray(paidBy) || !paidBy.length) return "At least one payer is required";
+  if (!Array.isArray(splits) || !splits.length) return "At least one participant is required";
+
+  const paidByList: PaidByInput[] = paidBy;
+  const payerIds = new Set<string>();
+  for (const item of paidByList) {
+    if (!isId(item?.user) || !isMoney(item.amount)) return "Invalid payer ID or amount";
+    const id = item.user.toLowerCase();
+    if (!memberSet.has(id)) return "All payers must be group members";
+    if (payerIds.has(id)) return "Duplicate user in paidBy list";
+    payerIds.add(id);
+  }
+  if (!amountsMatch(totalAmount, paidByList)) return "Total paid amount must match expense amount";
+
+  const splitList: SplitInput[] = splits;
+  const participantIds = new Set<string>();
+  for (const item of splitList) {
+    if (!isId(item?.user)) return "Invalid split participant ID";
+    if (item.amount !== undefined && !isMoney(item.amount)) return "Invalid split amount";
+    if (item.percentage !== undefined &&
+        (!Number.isFinite(item.percentage) || item.percentage <= 0 || item.percentage > 100)) {
+      return "Invalid split percentage";
+    }
+    const id = item.user.toLowerCase();
+    if (!memberSet.has(id)) return "All split participants must be group members";
+    if (participantIds.has(id)) return "Duplicate user in splits list";
+    participantIds.add(id);
+  }
+
+  let computedSplits: { user: string; amount: number }[];
+  if (splitType === "EQUAL") {
+    computedSplits = calculateEqualSplits(totalAmount, [...participantIds]).map(entry => ({
+      user: entry.userId,
+      amount: entry.amount,
+    }));
+  } else if (splitType === "EXACT") {
+    if (!amountsMatch(totalAmount, splitList)) return "Exact split amounts must match total amount";
+    computedSplits = splitList.map(item => ({ user: item.user, amount: item.amount! }));
+  } else if (splitType === "PERCENTAGE") {
+    const shares = calculatePercentageSplits(totalAmount, splitList);
+    if (!shares) return "Positive percentages must add up to 100";
+    computedSplits = shares;
+  } else {
+    return "Invalid split type";
+  }
+
+  return {
+    totalAmount,
+    paidBy: paidByList.map(({ user, amount }) => ({ user, amount })),
+    splitType,
+    splits: computedSplits,
+  } as const;
+}
+
 export const createExpense = async (
   req: AuthRequest,
   res: Response,
@@ -28,27 +87,16 @@ export const createExpense = async (
       return;
     }
 
-    const { groupId, title, amount, paidBy, splitType, splits } = req.body ?? {};
-
-    if (!isId(groupId) || !isText(title) ||
-        !["EQUAL", "EXACT", "PERCENTAGE"].includes(splitType) ||
-        !Array.isArray(paidBy) || !Array.isArray(splits) ||
-        !paidBy.length || !splits.length ||
-        paidBy.some(item => !isId(item?.user) || !isMoney(item.amount)) ||
-        splits.some(item => !isId(item?.user) ||
-          (item.amount !== undefined && !isMoney(item.amount)) ||
-          (item.percentage !== undefined && (!Number.isFinite(item.percentage) ||
-            item.percentage <= 0 || item.percentage > 100)))) {
-      res.status(400).json({ message: "Invalid or missing expense fields" });
+    const { groupId, title, date } = req.body ?? {};
+    if (!isId(groupId) || !isText(title)) {
+      res.status(400).json({ message: "Valid groupId and title are required" });
       return;
     }
 
-    const totalAmount = amount;
-    if (!isMoney(totalAmount)) {
-      res.status(400).json({ message: "Amount must be greater than zero" });
+    if (date !== undefined && !validDay(date)) {
+      res.status(400).json({ message: "Use a valid YYYY-MM-DD expense date" });
       return;
     }
-
     const group = await Group.findById(groupId);
     if (!group) {
       res.status(404).json({ message: "Group not found" });
@@ -63,102 +111,102 @@ export const createExpense = async (
       return;
     }
 
-    // Validate paidBy array
-    const paidByList = paidBy as PaidByInput[];
-
-    const paidByUserIds = new Set<string>();
-    for (const item of paidByList) {
-      const payerId = item.user.toLowerCase();
-      if (!memberSet.has(payerId)) {
-        res.status(400).json({ message: "All payers must be group members" });
-        return;
-      }
-      if (paidByUserIds.has(payerId)) {
-        res.status(400).json({ message: "Duplicate user in paidBy list" });
-        return;
-      }
-      paidByUserIds.add(payerId);
-    }
-
-    if (!amountsMatch(totalAmount, paidByList)) {
-      res
-        .status(400)
-        .json({ message: "Total paid amount must match expense amount" });
+    const financials = prepareFinancials(req.body, memberSet);
+    if (typeof financials === "string") {
+      res.status(400).json({ message: financials });
       return;
     }
-
-    // Validate splits array
-    const splitList = splits as SplitInput[];
-
-    const splitUserIds = new Set<string>();
-    for (const item of splitList) {
-      const participantId = item.user.toLowerCase();
-      if (!memberSet.has(participantId)) {
-        res
-          .status(400)
-          .json({ message: "All split participants must be group members" });
-        return;
-      }
-      if (splitUserIds.has(participantId)) {
-        res.status(400).json({ message: "Duplicate user in splits list" });
-        return;
-      }
-      splitUserIds.add(participantId);
-    }
-
-    let computedSplits: { user: string; amount: number }[] = [];
-
-    if (splitType === "EQUAL") {
-      const userIds = splitList.map((item) => item.user.toLowerCase());
-      const equalAmounts = calculateEqualSplits(totalAmount, userIds);
-      computedSplits = equalAmounts.map((entry) => ({
-        user: entry.userId,
-        amount: entry.amount,
-      }));
-    } else if (splitType === "EXACT") {
-      if (!amountsMatch(totalAmount, splitList)) {
-        res
-          .status(400)
-          .json({ message: "Exact split amounts must match total amount" });
-        return;
-      }
-      computedSplits = splitList.map((item) => ({
-        user: item.user.toLowerCase(),
-        amount: item.amount!,
-      }));
-    } else if (splitType === "PERCENTAGE") {
-      const shares = calculatePercentageSplits(totalAmount, splitList);
-      if (!shares) {
-        res.status(400).json({ message: "Positive percentages must add up to 100" });
-        return;
-      }
-      computedSplits = shares;
-    } else {
-      res.status(400).json({ message: "Invalid split type" });
-      return;
-    }
-
     const expense = await Expense.create({
       group: groupId,
-      title: String(title).trim(),
-      totalAmount,
-      paidBy: paidByList.map((item) => ({
-        user: item.user.toLowerCase(),
-        amount: item.amount,
-      })),
-      splitType,
-      splits: computedSplits,
+      title: title.trim(),
+      date: date ? new Date(date + "T00:00:00+05:30") : undefined,
+      ...financials,
       createdBy: userId,
     });
 
     await expense.populate("paidBy.user", "name email");
     await expense.populate("splits.user", "name email");
 
-    io.to(`group:${groupId}`).emit("expense:created", { expense });
+    io.to(`group:${expense.group}`).emit("expense:created", { expense });
 
     res.status(201).json({ expense });
   } catch {
     res.status(500).json({ message: "Server error while creating expense" });
+  }
+};
+
+export const updateExpense = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const { expenseId } = req.params;
+    if (!isId(expenseId)) {
+      res.status(400).json({ message: "Invalid expenseId" });
+      return;
+    }
+
+    const original = await Expense.findById(expenseId);
+    if (!original) {
+      res.status(404).json({ message: "Expense not found" });
+      return;
+    }
+    const group = await Group.findById(original.group);
+    if (!group) {
+      res.status(404).json({ message: "Group not found" });
+      return;
+    }
+    const members = new Set(group.members.map(String));
+    if (!req.userId || !members.has(req.userId)) {
+      res.status(403).json({ message: "Access denied, not a group member" });
+      return;
+    }
+    if (String(original.createdBy) !== req.userId) {
+      res.status(403).json({ message: "Only the expense creator can edit it" });
+      return;
+    }
+
+    const body = req.body;
+    const financialFields = ["amount", "paidBy", "splitType", "splits"];
+    if (!body || typeof body !== "object" || Array.isArray(body) || !Object.keys(body).length ||
+        Object.keys(body).some(key => key !== "title" && !financialFields.includes(key))) {
+      res.status(400).json({ message: "Only title, amount, paidBy, splitType and splits can be edited" });
+      return;
+    }
+
+    const changes: Record<string, unknown> = {};
+    if ("title" in body) {
+      if (!isText(body.title)) {
+        res.status(400).json({ message: "Title must be a non-empty string" });
+        return;
+      }
+      changes.title = body.title.trim();
+    }
+
+    // Rounded shares cannot tell us the original percentages.
+    if (financialFields.some(key => key in body)) {
+      if (!financialFields.every(key => key in body)) {
+        res.status(400).json({ message: "Send amount, paidBy, splitType and splits together" });
+        return;
+      }
+      const financials = prepareFinancials(body, members);
+      if (typeof financials === "string") {
+        res.status(400).json({ message: financials });
+        return;
+      }
+      Object.assign(changes, financials);
+    }
+
+    const expense = await Expense.findByIdAndUpdate(
+      expenseId,
+      { $set: changes },
+      { returnDocument: "after", runValidators: true },
+    ).populate("paidBy.user splits.user", "name email");
+    if (!expense) {
+      res.status(404).json({ message: "Expense not found" });
+      return;
+    }
+    io.to(`group:${expense.group}`).emit("expense:updated", { expense });
+    res.status(200).json({ expense });
+  } catch {
+    res.status(500).json({ message: "Server error while updating expense" });
   }
 };
 
