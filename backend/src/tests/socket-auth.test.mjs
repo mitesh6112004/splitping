@@ -5,7 +5,7 @@ import jwt from "jsonwebtoken";
 import "dotenv/config";
 import { randomBytes } from "node:crypto";
 
-const URL = "http://localhost:5000";
+const URL = `http://localhost:${process.env.PORT || 5000}`;
 
 const connectSocket = (token) => {
     return new Promise((resolve, reject) => {

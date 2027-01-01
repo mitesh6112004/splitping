@@ -3,7 +3,7 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
-const URL = "http://localhost:5000";
+const URL = `http://localhost:${process.env.PORT || 5000}`;
 
 let memberToken;
 let nonMemberToken;

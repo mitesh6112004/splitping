@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import mongoose from "mongoose";
 
-const URL = "http://localhost:5000";
+const URL = `http://localhost:${process.env.PORT || 5000}`;
 const testEmails = [];
 
 // Connect to database before testing
