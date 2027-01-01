@@ -11,7 +11,7 @@ import {
 } from "../utils/splitEngine.js";
 import { io } from "../server.js";
 
-async function groupBalances(groupId: string) {
+export async function groupBalances(groupId: string) {
   const expenses = await Expense.find({ group: groupId });
   const confirmedSettlements = await Settlement.find({
     group: groupId,

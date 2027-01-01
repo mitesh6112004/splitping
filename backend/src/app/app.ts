@@ -1,3 +1,4 @@
+import personalRoutes from "../routes/personal.routes.js";
 import express from "express";
 import morgan from "morgan";
 import cookieParser from "cookie-parser";
@@ -12,6 +13,7 @@ app.use(morgan("dev"));
 app.use(express.json());
 app.use(cookieParser());
 
+app.use("/api/personal", personalRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/groups", groupRoutes);
 app.use("/api/expenses", expenseRoutes);
