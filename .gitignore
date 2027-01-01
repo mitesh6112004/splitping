@@ -20,6 +20,22 @@ pnpm-debug.log*
 .vite/
 .cache/
 *.tsbuildinfo
+*.tmp
+*.temp
+coverage/
+
+# Local walkthroughs, recordings and test uploads
+*.mp4
+*.m4v
+*.mov
+*.avi
+*.mkv
+*.webm
+*.wav
+*.mp3
+*.m4a
+recordings/
+uploads/
 
 # OS & Editor files
 .DS_Store
