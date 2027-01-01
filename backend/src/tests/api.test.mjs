@@ -1,5 +1,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
+import { io } from "socket.io-client";
+import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 
 async function request(path, token, body, method = "POST") {
@@ -98,4 +100,145 @@ test("#6-8 API stores matching percentage, exact and multi-payer amounts", async
     assert.deepEqual(result.data.expense.splits.map(s => s.amount), [0.15, 0.14]);
     assert.deepEqual(result.data.expense.paidBy.map(p => p.amount), [0.1, 0.19]);
   }
+});
+
+async function createForEdit(overrides = {}) {
+  const result = await request("expenses", a.token, { ...expense, ...overrides });
+  assert.equal(result.status, 201);
+  return result.data.expense;
+}
+
+function edit(id, body, token = a.token) {
+  return request("expenses/" + id, token, body, "PATCH");
+}
+
+function financials(amount) {
+  return {
+    amount, paidBy: [{ user: a.id, amount }], splitType: "EQUAL",
+    splits: [{ user: a.id }, { user: b.id }],
+  };
+}
+
+test("PATCH changes payers and exact shares while preserving expense identity", async () => {
+  const original = await createForEdit();
+  const result = await edit(original._id, {
+    title: " Dinner ", amount: 10, splitType: "EXACT",
+    paidBy: [{ user: b.id, amount: 7 }, { user: a.id, amount: 3 }],
+    splits: [{ user: a.id, amount: 4 }, { user: b.id, amount: 6 }],
+  });
+  assert.equal(result.status, 200);
+  const updated = result.data.expense;
+  for (const field of ["_id", "group", "createdBy", "createdAt", "date"]) {
+    assert.equal(updated[field], original[field]);
+  }
+  assert.equal(updated.title, "Dinner");
+  assert.equal(updated.totalAmount, 10);
+  assert.equal(updated.splitType, "EXACT");
+  assert.deepEqual(updated.paidBy.map(p => [p.user._id, p.amount]), [[b.id,7],[a.id,3]]);
+  assert.deepEqual(updated.splits.map(s => s.amount), [4,6]);
+});
+
+test("PATCH recalculates equal and percentage shares and preserves them on title edit", async () => {
+  const { _id } = await createForEdit();
+  const equal = await edit(_id, financials(1.01));
+  assert.equal(equal.status, 200);
+  assert.deepEqual(equal.data.expense.splits.map(s => s.amount), [0.51,0.5]);
+  const percentage = await edit(_id, {
+    ...financials(0.01), splitType: "PERCENTAGE",
+    splits: [{ user: a.id, percentage: 30 }, { user: b.id, percentage: 70 }],
+  });
+  assert.equal(percentage.status, 200);
+  assert.deepEqual(percentage.data.expense.splits.map(s => s.amount), [0,0.01]);
+  const renamed = await edit(_id, { title: "Coffee" });
+  assert.equal(renamed.status, 200);
+  assert.equal(renamed.data.expense.title, "Coffee");
+  for (const key of ["totalAmount", "paidBy", "splits", "splitType"]) {
+    assert.deepEqual(renamed.data.expense[key], percentage.data.expense[key]);
+  }
+});
+
+test("PATCH requires JWT, membership, creator and an existing expense", async () => {
+  const { _id } = await createForEdit();
+  const body = { title: "Lunch" };
+  const outsider = await signup();
+  assert.equal((await edit(_id, body, "")).status, 401);
+  assert.equal((await edit(_id, body, outsider.token)).status, 403);
+  assert.equal((await edit(_id, body, b.token)).status, 403);
+  assert.equal((await edit("bad", body)).status, 400);
+  assert.equal((await edit("000000000000000000000000", body)).status, 404);
+});
+
+test("PATCH rejects incomplete or invalid changes without saving anything", async () => {
+  const original = await createForEdit();
+  const base = financials(1);
+  for (const body of [
+    undefined, [], {}, { title: " " }, { title: "Lunch", groupId }, { createdBy: b.id },
+    { amount: 2 }, { splits: [] }, { splitType: "EXACT" },
+    ...[0, -1, 0.001, "1", null].map(amount => ({ ...base, amount })),
+    { ...base, paidBy: [{ user: a.id, amount: 0.99 }] },
+    { ...base, paidBy: [{ user: groupId, amount: 1 }] },
+    { ...base, splits: [null] }, { ...base, splits: [{ user: groupId }] },
+    { ...base, splits: [{ user: a.id }, { user: a.id }] },
+    { ...base, splitType: "OTHER" },
+    { ...base, splitType: "EXACT", splits: [{ user: b.id, amount: 0.9 }] },
+    { ...base, splitType: "PERCENTAGE", splits: [{ user: b.id, amount: 1 }] },
+    { ...base, splitType: "PERCENTAGE", splits: [{ user: b.id, percentage: 99 }] },
+  ]) assert.equal((await edit(original._id, body)).status, 400);
+  const list = await request("expenses/group/" + groupId, a.token, undefined, "GET");
+  const saved = list.data.expenses.find(e => e._id === original._id);
+  assert.equal(saved.updatedAt, original.updatedAt);
+});
+
+test("PATCH updates balances, keeps confirmed payments and rechecks pending ones", async () => {
+  const { data: { group } } = await request("groups", a.token, { name: "Balances" });
+  await request("groups/join", b.token, { inviteCode: group.inviteCode });
+  const { _id } = await createForEdit({ groupId: group._id });
+  const pay = amount => request("settlements", b.token, { groupId: group._id, toUser: a.id, amount });
+  const confirm = id => request("settlements/" + id + "/confirm", a.token, { status: "CONFIRMED" }, "PATCH");
+  const first = await pay(0.2);
+  assert.equal((await confirm(first.data.settlement._id)).status, 200);
+  const pending = await pay(0.8);
+  assert.equal(pending.status, 201);
+  assert.equal((await edit(_id, financials(1))).status, 200);
+  const path = "settlements/group/" + group._id;
+  const balances = await request(path + "/balances", a.token, undefined, "GET");
+  assert.deepEqual(balances.data.netBalances, { [a.id]: 0.3, [b.id]: -0.3 });
+  assert.equal((await confirm(pending.data.settlement._id)).status, 400);
+  const history = await request(path, a.token, undefined, "GET");
+  assert.deepEqual(history.data.settlements.map(s => s.status).sort(), ["CONFIRMED", "PENDING"]);
+});
+
+test("PATCH sends expense:updated only to the authorized group room", async t => {
+  const { _id } = await createForEdit();
+  const outsider = await signup();
+  const connect = token => io("http://localhost:" + (process.env.PORT || 5000), {
+    auth: { token }, reconnection: false,
+  });
+  const member = connect(b.token);
+  const other = connect(outsider.token);
+  t.after(() => { member.disconnect(); other.disconnect(); });
+  assert.equal((await member.timeout(5000).emitWithAck("join_group", groupId)).success, true);
+  assert.equal((await other.timeout(5000).emitWithAck("join_group", groupId)).success, false);
+  let leaked = false;
+  other.on("expense:updated", () => { leaked = true; });
+  const event = once(member, "expense:updated", { signal: AbortSignal.timeout(5000) });
+  const response = await edit(_id, { title: "Dinner" });
+  assert.equal(response.status, 200);
+  const [payload] = await event;
+  assert.deepEqual(payload.expense, response.data.expense);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(leaked, false);
+});
+
+test("only the creator can delete and members receive expense:deleted", async t => {
+  const { _id } = await createForEdit();
+  const socket = io("http://localhost:" + (process.env.PORT || 5000), { auth: { token: b.token } });
+  t.after(() => socket.disconnect());
+  assert.ok((await socket.timeout(5000).emitWithAck("join_group", groupId)).success);
+  const remove = token => request("expenses/" + _id, token, undefined, "DELETE");
+  assert.equal((await remove(b.token)).status, 403);
+  const event = once(socket, "expense:deleted", { signal: AbortSignal.timeout(5000) });
+  assert.equal((await remove(a.token)).status, 200);
+  assert.deepEqual((await event)[0], { expenseId: _id, groupId });
+  assert.equal((await remove(a.token)).status, 404);
 });
