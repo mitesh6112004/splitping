@@ -308,3 +308,38 @@ test("zero dashboard net preserves opposite debts and only confirmed payments co
   assert.equal(analytics.paid, 1);
   assert.equal(analytics.currentNet, 0.99);
 });
+
+test("chat persists, broadcasts to members and paginates newest first", async t => {
+  const id = await sharedGroup(a, b);
+  const path = "messages/" + id;
+  const socket = io("http://localhost:" + (process.env.PORT || 5000), { auth: { token: b.token } });
+  t.after(() => socket.disconnect());
+  assert.ok((await socket.timeout(5000).emitWithAck("join_group", id)).success);
+  const event = once(socket, "message:created", { signal: AbortSignal.timeout(5000) });
+  const first = await request(path, a.token, { content: " Hi ", sender: b.id });
+  assert.equal(first.status, 201);
+  const message = first.data.message;
+  assert.equal(message.sender._id, a.id);
+  assert.equal(message.content, "Hi");
+  assert.deepEqual((await event)[0], first.data);
+  await request(path, b.token, { content: "Hello" });
+  const page = (await get(path + "?limit=1", a.token)).data;
+  assert.equal(page.messages[0].content, "Hello");
+  const older = (await get(path + "?before=" + page.nextBefore, b.token)).data;
+  assert.deepEqual(older, { messages: [message], nextBefore: null });
+});
+
+test("chat denies outsiders, invalid messages and invalid pagination", async () => {
+  const path = "messages/" + groupId;
+  const outsider = await signup();
+  for (const [token, status] of [["",401],[outsider.token,403]]) {
+    assert.equal((await get(path, token)).status, status);
+    assert.equal((await request(path, token, { content: "Hi" })).status, status);
+  }
+  for (const content of [" ", 42, "a".repeat(2001)]) {
+    assert.equal((await request(path, a.token, { content })).status, 400);
+  }
+  for (const query of ["limit=51", "before=x", "limit=0"]) {
+    assert.equal((await get(path + "?" + query, a.token)).status, 400);
+  }
+});
