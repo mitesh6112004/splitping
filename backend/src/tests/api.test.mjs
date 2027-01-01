@@ -242,3 +242,69 @@ test("only the creator can delete and members receive expense:deleted", async t 
   assert.deepEqual((await event)[0], { expenseId: _id, groupId });
   assert.equal((await remove(a.token)).status, 404);
 });
+
+async function sharedGroup(owner, member) {
+  const { data } = await request("groups", owner.token, { name: "Shared" });
+  const joined = await request("groups/join", member.token, { inviteCode: data.group.inviteCode });
+  assert.equal(joined.status, 200);
+  return data.group._id;
+}
+
+const get = (path, token) => request(path, token, undefined, "GET");
+
+test("personal spending separates paid, share and current net across IST periods", async () => {
+  const user = await signup();
+  const path = "personal/analytics";
+  assert.equal((await get(path, "")).status, 401);
+  const empty = await get(path, user.token);
+  assert.deepEqual(empty.data.groups, []);
+  assert.equal(empty.data.share, 0);
+  const id = await sharedGroup(a, user);
+  await createForEdit({ groupId: id, amount: 1.01, paidBy: [{ user: a.id, amount: 1.01 }],
+    splits: [{ user: user.id }, { user: a.id }] });
+  for (const period of ["today", "week", "month", "year", "all"]) {
+    const { data } = await get(path + "?period=" + period, user.token);
+    assert.equal(data.share, 0.51);
+    assert.equal(data.paid, 0);
+    assert.equal(data.currentNet, -0.51);
+    assert.equal(data.groups.length, 1);
+    assert.equal(data.monthly[0].share, 0.51);
+  }
+  const past = await get(path + "?period=custom&from=2000-01-01&to=2000-01-01", user.token);
+  assert.equal(past.data.share, 0);
+  assert.equal(past.data.currentNet, -0.51);
+  for (const query of ["bad", "custom&from=2025-02-29&to=2026-02-01", "custom&from=2026-01-01&to=2025-01-01"]) {
+    assert.equal((await get(path + "?period=" + query, user.token)).status, 400);
+  }
+});
+
+test("zero dashboard net preserves opposite debts and only confirmed payments count", async () => {
+  const user = await signup();
+  const path = "personal/dashboard";
+  assert.equal((await get(path, "")).status, 401);
+  const read = async () => (await get(path, user.token)).data;
+  assert.deepEqual(await read(), { owed: 0, receivable: 0, net: 0, groups: [] });
+  const first = await sharedGroup(a, user);
+  const second = await sharedGroup(a, user);
+  await createForEdit({ groupId: first, splits: [{ user: user.id }] });
+  await createForEdit({ groupId: second, paidBy: [{ user: user.id, amount: 1 }], splits: [{ user: a.id }] });
+  const payment = await request("settlements", user.token, { groupId: first, toUser: a.id, amount: 0.99 });
+  const pending = await read();
+  assert.equal(pending.groups.length, 2);
+  assert.equal(pending.owed, 1);
+  assert.equal(pending.receivable, 1);
+  assert.equal(pending.net, 0);
+  const row = pending.groups.find(g => g.groupId === first);
+  assert.deepEqual(row.people, [{ userId: a.id, name: "Test", net: -1 }]);
+  assert.equal(row.settlements[0].status, "PENDING");
+  const result = await request("settlements/" + payment.data.settlement._id + "/confirm",
+    a.token, { status: "CONFIRMED" }, "PATCH");
+  assert.equal(result.status, 200);
+  const after = await read();
+  assert.equal(after.owed, 0.01);
+  assert.equal(after.net, 0.99);
+  const analytics = (await get("personal/analytics", user.token)).data;
+  assert.equal(analytics.share, 1);
+  assert.equal(analytics.paid, 1);
+  assert.equal(analytics.currentNet, 0.99);
+});
