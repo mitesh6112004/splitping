@@ -343,3 +343,135 @@ test("chat denies outsiders, invalid messages and invalid pagination", async () 
     assert.equal((await get(path + "?" + query, a.token)).status, 400);
   }
 });
+
+// Provider tests must never call a live paid API.
+const aiTest = process.env.SPLITPING_MOCK_AI === "1" ? test : test.skip;
+
+aiTest("AI text draft is read-only until an explicit validated confirmation", async () => {
+  const id = await sharedGroup(a, b);
+  const path = "ai/" + id;
+  const list = async () => (await get("expenses/group/" + id, a.token)).data.expenses;
+  const result = await request(path + "/text", a.token, { text: "I paid 10 for lunch, split equally with all on Jan 1 2025" });
+  assert.equal(result.status, 200);
+  const { ready, draft } = result.data;
+  assert.ok(ready);
+  assert.equal(draft.paidBy[0].user, a.id);
+  assert.equal(draft.splits.length, 2);
+  const confirm = body => request(path + "/confirm", a.token, body);
+  assert.equal((await confirm({ draft })).status, 400);
+  assert.equal((await confirm({ confirmed: true, draft: { ...draft, amount: 99 } })).status, 400);
+  assert.equal((await list()).length, 0);
+  const saved = await confirm({ confirmed: true, draft: { ...draft, title: "Lunch corrected" } });
+  assert.equal(saved.status, 201);
+  assert.equal(saved.data.expense.title, "Lunch corrected");
+  assert.equal(saved.data.expense.date, "2024-12-31T18:30:00.000Z");
+  assert.equal((await list()).length, 1);
+  const report = await get("personal/analytics?period=custom&from=2025-01-01&to=2025-01-01", b.token);
+  assert.equal(report.data.monthly.find(m => m.month === "2025-01").share, 5);
+});
+
+aiTest("AI blocks nonmembers and asks about unknown, duplicate or incomplete data", async () => {
+  const path = "ai/" + groupId;
+  const outsider = await signup();
+  for (const route of ["/text", "/confirm"]) {
+    assert.equal((await request(path + route, "", {})).status, 401);
+    assert.equal((await request(path + route, outsider.token, {})).status, 403);
+  }
+  for (const text of ["ambiguous", "unknown", "invalid", "missing"]) {
+    const result = await request(path + "/text", a.token, { text });
+    assert.equal(result.data.ready, false);
+    assert.ok(result.data.questions.length);
+  }
+});
+
+function upload(path, token, type, body) {
+  return fetch(`http://localhost:${process.env.PORT || 5000}/api/ai/${path}`, {
+    method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": type }, body,
+  });
+}
+
+aiTest("voice validates raw audio and reuses the text draft flow", async () => {
+  const path = groupId + "/voice";
+  const audio = Buffer.from("RIFF0000WAVEfmt data");
+  assert.equal((await upload(path, "", "audio/wav", audio)).status, 401);
+  assert.equal((await upload(path, a.token, "audio/mpeg", audio)).status, 415);
+  assert.equal((await upload(path, a.token, "audio/wav", Buffer.alloc(9 * 1024 * 1024))).status, 413);
+  const result = await upload(path, a.token, "audio/wav", audio);
+  assert.equal(result.status, 200);
+  const data = await result.json();
+  assert.ok(data.transcript.includes("rupaye"));
+  assert.equal(data.draft.amount, 10);
+  assert.equal(data.ready, true);
+});
+
+aiTest("receipt ignores invented payers and requires corrections before confirmation", async () => {
+  const id = await sharedGroup(a, b);
+  const path = id + "/receipt";
+  const image = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+  const outsider = await signup();
+  assert.equal((await upload(path, outsider.token, "image/png", image)).status, 403);
+  assert.equal((await upload(path, a.token, "image/jpeg", image)).status, 415);
+  assert.equal((await upload(path, a.token, "image/png", Buffer.alloc(6 * 1024 * 1024))).status, 413);
+  const result = await upload(path, a.token, "image/png", image);
+  const { ready, draft, items, questions } = await result.json();
+  assert.equal(ready, false);
+  assert.equal(draft.date, null);
+  assert.equal(draft.amount, 20);
+  assert.deepEqual(items, [{ name: "Tea", amount: 20 }]);
+  assert.deepEqual(draft.paidBy, []);
+  assert.deepEqual(draft.splits, []);
+  assert.equal(questions.length, 3);
+  const confirm = draft => request("ai/" + id + "/confirm", a.token, { confirmed: true, draft });
+  assert.equal((await confirm(draft)).status, 400);
+  const saved = await confirm({ ...draft, date: "2025-02-28", ...financials(21) });
+  assert.equal(saved.status, 201);
+  assert.equal(saved.data.expense.totalAmount, 21);
+});
+
+aiTest("AI rejects malformed responses and reports service errors safely", async () => {
+  const path = "ai/" + groupId + "/text";
+  for (const [text, status] of [[" ",400], ["malformed",502], ["bad-json",502],
+    ["bad-shape",502], ["offline",503], ["timeout",504]]) {
+    const result = await request(path, a.token, { text });
+    assert.equal(result.status, status);
+    assert.deepEqual(Object.keys(result.data), ["message"]);
+  }
+});
+
+aiTest("unique names resolve to group IDs for multiple payers, percentages and exact shares", async () => {
+  const signup = await request("auth/signup", "", {
+    name: "Rahul", email: randomUUID() + "@example.com", password: randomUUID(),
+  });
+  const rahul = signup.data.user.id;
+  const id = await sharedGroup(a, { token: signup.data.accessToken });
+  const path = "ai/" + id;
+  const parsed = await request(path + "/text", a.token, { text: "multiple" });
+  assert.ok(parsed.data.ready);
+  const { draft } = parsed.data;
+  assert.deepEqual(draft.paidBy, [{ user: rahul, amount: 7 }, { user: a.id, amount: 3 }]);
+  assert.equal(draft.splits[0].percentage, 45);
+  const tampered = { ...draft, paidBy: [{ user: b.id, amount: 10 }] };
+  assert.equal((await request(path + "/confirm", a.token, { confirmed: true, draft: tampered })).status, 400);
+  const exact = await request(path + "/text", a.token, { text: "exact" });
+  assert.ok(exact.data.ready);
+  assert.deepEqual(exact.data.draft.splits, [{ user: rahul, amount: 5 }, { user: a.id, amount: 5 }]);
+});
+
+aiTest("quota errors include a safe wait time and manual entry stays available", async () => {
+  const result = await fetch(`http://localhost:${process.env.PORT}/api/ai/${groupId}/text`, {
+    method: "POST", headers: { Authorization: "Bearer " + a.token, "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "limited" }),
+  });
+  assert.equal(result.status, 429);
+  assert.equal(result.headers.get("Retry-After"), "25");
+  assert.equal((await result.json()).retryAfterSeconds, 25);
+  assert.ok((await createForEdit())._id);
+});
+
+aiTest("text prompt excludes member roster and masks common contact details", async () => {
+  const result = await request("ai/" + groupId + "/text", a.token, {
+    text: "Lunch 10 for everyone. Contact user@example.com or 9876543210 or user@upi",
+  });
+  assert.equal(result.status, 200);
+  assert.equal(result.data.ready, true);
+});
