@@ -1,3 +1,4 @@
+import aiRoutes from "../routes/ai.routes.js";
 import messageRoutes from "../routes/message.routes.js";
 import personalRoutes from "../routes/personal.routes.js";
 import express from "express";
@@ -14,6 +15,7 @@ app.use(morgan("dev"));
 app.use(express.json());
 app.use(cookieParser());
 
+app.use("/api/ai", aiRoutes);
 app.use("/api/messages", messageRoutes);
 app.use("/api/personal", personalRoutes);
 app.use("/api/auth", authRoutes);
