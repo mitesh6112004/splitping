@@ -40,3 +40,33 @@ test("#9 include one paisa initially and after partial matching", () => {
   const confirmed = transfers.map(t => ({ ...t, status: "CONFIRMED" }));
   assert.deepEqual(engine.calculateNetBalances(expenses, confirmed), {a:0,b:0,c:0,d:0});
 });
+
+test("reciprocal payments cancel, confirmed partial and final payments reduce only outstanding debt", () => {
+  const splits = engine.calculateEqualSplits(9000, ["Aman", "Rahul", "Mitesh"]);
+  const expenses = ["Aman", "Rahul"].map(userId => ({ paidBy: [{ userId, amount: 9000 }], splits }));
+  const net = engine.calculateNetBalances(expenses, []);
+  assert.deepEqual(net, { Aman: 3000, Rahul: 3000, Mitesh: -6000 });
+  const payments = engine.simplifyDebts(net);
+  assert.deepEqual(payments, [
+    { from: "Mitesh", to: "Aman", amount: 3000 },
+    { from: "Mitesh", to: "Rahul", amount: 3000 },
+  ]);
+  const partial = { ...payments[0], amount: 2999.99, status: "CONFIRMED" };
+  assert.deepEqual(engine.calculateNetBalances(expenses, [partial, { ...payments[1], status: "PENDING" }]),
+    { Aman: 0.01, Rahul: 3000, Mitesh: -3000.01 });
+  const settled = engine.calculateNetBalances(expenses, payments.map(p => ({ ...p, status: "CONFIRMED" })));
+  assert.deepEqual(engine.simplifyDebts(settled), []);
+});
+
+test("exact matches reduce transfers for multiple creditors and debtors without mutating input", () => {
+  const net = Object.freeze({ a: 700, b: 300, c: -400, d: -300, e: -300 });
+  const payments = engine.simplifyDebts(net);
+  assert.equal(payments.length, 3);
+  const remaining = { ...net };
+  for (const payment of payments) {
+    remaining[payment.from] += payment.amount;
+    remaining[payment.to] -= payment.amount;
+  }
+  assert.ok(Object.values(remaining).every(n => n === 0));
+  assert.throws(() => engine.calculateNetBalances([{ paidBy: [{ userId: "a", amount: 0.01 }], splits: [] }], []), /sum to zero/);
+});

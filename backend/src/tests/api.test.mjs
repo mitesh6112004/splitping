@@ -475,3 +475,64 @@ aiTest("text prompt excludes member roster and masks common contact details", as
   assert.equal(result.status, 200);
   assert.equal(result.data.ready, true);
 });
+
+test("group deletion requires creator, closes access and invalidates invites", async () => {
+  const id = await sharedGroup(a, b);
+  const path = "groups/" + id;
+  const { group } = (await get(path, a.token)).data;
+  const remove = token => request(path, token, undefined, "DELETE");
+  assert.equal((await remove("")).status, 401);
+  assert.equal((await remove(b.token)).status, 403);
+  await createForEdit({ groupId: id, splits: [{ user: a.id }] });
+  assert.equal((await remove(a.token)).status, 200);
+  for (const route of [path, "expenses/group/" + id, "settlements/group/" + id, "messages/" + id]) {
+    assert.equal((await get(route, b.token)).status, 404);
+  }
+  assert.equal((await request("groups/join", b.token, { inviteCode: group.inviteCode })).status, 404);
+  assert.ok(!(await get("groups", a.token)).data.groups.some(g => g._id === id));
+});
+
+test("group deletion blocks one paisa and pending requests even after expense removal", async () => {
+  const id = await sharedGroup(a, b);
+  const item = await createForEdit({ groupId: id, amount: 0.01, paidBy: [{ user: a.id, amount: 0.01 }] });
+  const remove = () => request("groups/" + id, a.token, undefined, "DELETE");
+  assert.equal((await remove()).status, 409);
+  const pending = await request("settlements", b.token, { groupId: id, toUser: a.id, amount: 0.01 });
+  assert.equal(pending.status, 201);
+  await request("expenses/" + item._id, a.token, undefined, "DELETE");
+  assert.equal((await remove()).status, 409);
+  await request("settlements/" + pending.data.settlement._id + "/confirm", a.token, { status: "REJECTED" }, "PATCH");
+  assert.equal((await remove()).status, 200);
+});
+
+test("group and personal dashboard recompute reciprocal debts after edit, deletion and settlement", async () => {
+  const c = await signup();
+  const id = await sharedGroup(a, b);
+  const { inviteCode } = (await get("groups/" + id, a.token)).data.group;
+  await request("groups/join", c.token, { inviteCode });
+  const bill = (user, amount) => ({
+    groupId: id, title: "Trip", amount, paidBy: [{ user, amount }],
+    splitType: "EQUAL", splits: [a,b,c].map(person => ({ user: person.id })),
+  });
+  const first = await createForEdit(bill(a.id, 9000));
+  const second = await request("expenses", b.token, bill(b.id, 9000));
+  assert.equal(second.status, 201);
+  const balances = async () => (await get("settlements/group/" + id + "/balances", c.token)).data;
+  const dashboard = async () => (await get("personal/dashboard", c.token)).data;
+  const initial = await balances();
+  assert.deepEqual(initial.netBalances, { [a.id]: 3000, [b.id]: 3000, [c.id]: -6000 });
+  assert.equal(initial.simplifiedTransactions.length, 2);
+  assert.ok(initial.simplifiedTransactions.every(t => t.from === c.id && t.amount === 3000));
+  assert.equal((await dashboard()).owed, 6000);
+  const { groupId, ...change } = bill(a.id, 6000);
+  assert.equal((await edit(first._id, change)).status, 200);
+  assert.equal((await dashboard()).net, -5000);
+  assert.equal((await request("expenses/" + first._id, a.token, undefined, "DELETE")).status, 200);
+  assert.equal((await dashboard()).net, -3000);
+  const payment = await request("settlements", c.token, { groupId: id, toUser: b.id, amount: 2999.99 });
+  assert.equal((await dashboard()).net, -3000);
+  assert.equal((await request("settlements/" + payment.data.settlement._id + "/confirm", b.token,
+    { status: "CONFIRMED" }, "PATCH")).status, 200);
+  assert.equal((await balances()).netBalances[c.id], -0.01);
+  assert.equal((await dashboard()).owed, 0.01);
+});
