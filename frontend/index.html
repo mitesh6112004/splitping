@@ -4,6 +4,20 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="theme-color" content="#f9faf6" />
+    <script>
+      // Set the palette before the first paint, including on login and reload.
+      const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+      function applyTheme() {
+        let choice;
+        try { choice = localStorage.getItem("splitping-theme"); } catch {}
+        const dark = choice === "dark" || (choice !== "light" && systemTheme.matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        document.querySelector('meta[name="theme-color"]').content = dark ? "#101a17" : "#f9faf6";
+      }
+      applyTheme();
+      systemTheme.addEventListener("change", applyTheme);
+      window.addEventListener("storage", applyTheme);
+    </script>
     <title>SplitPing — Shared expenses</title>
     <link rel="icon" href="/mark.svg" />
   </head>

@@ -17,6 +17,8 @@ import {
   ArrowLeft,
   ArrowUpRight,
   LogOut,
+  Moon,
+  Sun,
   Search,
   UsersRound,
 } from "lucide-react";
@@ -57,7 +59,23 @@ function Sidebar() {
   );
   return (
     <aside className="sidebar">
-      <Brand />
+      <div className="row justify-between">
+        <Brand />
+        <button className="icon theme-toggle" aria-label="Toggle dark mode"
+          onClick={() => {
+            const root = document.documentElement;
+            const next = root.dataset.theme === "dark" ? "light" : "dark";
+            root.dataset.theme = next;
+            document.querySelector('meta[name="theme-color"]')?.setAttribute(
+              "content", next === "dark" ? "#101a17" : "#f9faf6",
+            );
+            try { localStorage.setItem("splitping-theme", next); } catch { /* Private browsing */ }
+          }}
+        >
+          <Sun size={20} />
+          <Moon size={20} />
+        </button>
+      </div>
       <Link to="/account" className="summary">
         <div className="row justify-between text-sm">
           Personal net balance

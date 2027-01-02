@@ -660,3 +660,54 @@ input[type="file"]::file-selector-button {
     }
   }
 }
+
+:root[data-theme="light"] .theme-toggle svg:first-child,
+:root[data-theme="dark"] .theme-toggle svg:last-child {
+  display: none;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --green: #87e4b6;
+  --line: #385047;
+  --muted: #afc4ba;
+  --wash: #254237;
+  --surface: #182722;
+  --raised: #21342d;
+  color: #edf6f0;
+  background: #101a17;
+
+  .auth { background: #101a17; }
+  .poster, .welcome { background: linear-gradient(150deg, #172b23, #285341); }
+  .landscape, .welcome img { filter: brightness(.7) saturate(.8); }
+  .brand, .slogan { color: #e6fff2; }
+  .slogan p, .icon, .neutral { color: #cadcd2; }
+  .sidebar, .room-head, .composer, .report, .bg-white, dialog {
+    background: var(--surface);
+  }
+  dialog::backdrop { background: #030907ad; }
+  .timeline { background: linear-gradient(160deg, #101a17, #13241d); }
+  .summary { background: linear-gradient(120deg, #1b3b30, #224735); }
+  .bubble, .event, .secondary { background: var(--raised); }
+  .bubble.own, .tools .ai { background: #23503e; }
+  .secondary:hover, .icon:hover, .bg-stone-100 { background: var(--wash); }
+  .bg-emerald-700 { background: var(--green); }
+  .border-stone-200 { border-color: var(--line); }
+  .primary { background: #76d9aa; color: #0b291e; }
+  .primary:hover { background: #99ecc5; }
+  input, textarea, select, .field, .composer textarea {
+    background: #101d18;
+    color: #edf6f0;
+    border-color: var(--line);
+  }
+  .field input { background: transparent; }
+  :is(input, textarea, select):focus, .field:focus-within {
+    border-color: #78b798;
+    box-shadow: 0 0 0 3px #78b79833;
+  }
+  .field input:focus { box-shadow: none; }
+  ::placeholder { color: #9cb3a8; }
+  .positive { color: #83edb2; }
+  .negative, [role="alert"], small { color: #ffaaa3; }
+  [role="alert"] { background: #452924; }
+}
