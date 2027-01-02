@@ -1,3 +1,7 @@
+import { groupBalances } from "./settlement.controller.js";
+import { Settlement } from "../models/settlement.model.js";
+import { lockGroup } from "../utils/groupLock.js";
+import { io } from "../server.js";
 import { isId, isText } from "../utils/validation.js";
 import crypto from "crypto";
 import { Response } from "express";
@@ -27,10 +31,10 @@ export const createGroup = async (
     }
 
     let inviteCode = generateInviteCode();
-    let existing = await Group.findOne({ inviteCode });
+    let existing = await Group.collection.findOne({ inviteCode });
     while (existing) {
       inviteCode = generateInviteCode();
-      existing = await Group.findOne({ inviteCode });
+      existing = await Group.collection.findOne({ inviteCode });
     }
 
     const group = await Group.create({
@@ -145,3 +149,48 @@ export const getGroupById = async (
     res.status(500).json({ message: "Server error while fetching group" });
   }
 };
+
+export async function deleteGroup(req: AuthRequest, res: Response) {
+  const { groupId } = req.params;
+  if (!isId(groupId)) {
+    res.status(400).json({ message: "Invalid groupId" });
+    return;
+  }
+  const group = await Group.findById(groupId);
+  if (!group) {
+    res.status(404).json({ message: "Group not found" });
+    return;
+  }
+  if (String(group.createdBy) !== req.userId || !group.members.some(id => String(id) === req.userId)) {
+    res.status(403).json({ message: "Only the group creator can delete this group" });
+    return;
+  }
+  const unlock = await lockGroup(groupId);
+  if (!unlock) {
+    res.status(409).json({ message: "Group is busy. Please retry." });
+    return;
+  }
+  try {
+    const balances = await groupBalances(groupId);
+    if (Object.values(balances).some(value => value !== 0) ||
+        await Settlement.exists({ group: groupId, status: "PENDING" })) {
+      res.status(409).json({ message: "Clear all balances and pending settlements before deleting this group." });
+      return;
+    }
+    const deleted = await Group.findOneAndUpdate(
+      { _id: groupId, createdBy: req.userId, settlementLockUntil: unlock.until },
+      { $set: { deletedAt: new Date() } },
+    );
+    if (!deleted) {
+      res.status(409).json({ message: "Group changed. Please retry." });
+      return;
+    }
+    const room = "group:" + deleted._id;
+    io.to([room, ...deleted.members.map(id => "user:" + id)])
+      .emit("group:deleted", { groupId: String(deleted._id) });
+    io.in(room).socketsLeave(room);
+    res.json({ groupId: String(deleted._id) });
+  } finally {
+    await unlock();
+  }
+}

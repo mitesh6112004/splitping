@@ -1,6 +1,7 @@
 import mongoose, { Schema, Document, Types } from "mongoose";
 
 export interface IGroup extends Document {
+  deletedAt?: Date;
   settlementLockUntil?: Date;
   name: string;
   description?: string;
@@ -13,6 +14,7 @@ export interface IGroup extends Document {
 
 const groupSchema = new Schema<IGroup>(
   {
+    deletedAt: { type: Date, select: false },
     settlementLockUntil: { type: Date, select: false },
     name: {
       type: String,
@@ -47,5 +49,10 @@ const groupSchema = new Schema<IGroup>(
     timestamps: true,
   },
 );
+
+// Archived groups cannot be accessed or joined.
+groupSchema.pre(["find", "findOne", "findOneAndUpdate"], function () {
+  this.where({ deletedAt: null });
+});
 
 export const Group = mongoose.model<IGroup>("Group", groupSchema);

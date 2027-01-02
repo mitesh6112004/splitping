@@ -1,6 +1,7 @@
 import { Router } from "express";
 import {
   createGroup,
+  deleteGroup,
   getMyGroups,
   joinGroup,
   getGroupById,
@@ -14,6 +15,7 @@ router.use(protect);
 router.post("/", createGroup);
 router.get("/", getMyGroups);
 router.post("/join", joinGroup);
+router.delete("/:groupId", deleteGroup);
 router.get("/:groupId", getGroupById);
 
 export default router;
