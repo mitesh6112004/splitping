@@ -1,3 +1,4 @@
+import { writeExpense } from "../utils/groupLock.js";
 import { validDay } from "../utils/dates.js";
 import { isId, isText } from "../utils/validation.js";
 import { Response } from "express";
@@ -116,13 +117,14 @@ export const createExpense = async (
       res.status(400).json({ message: financials });
       return;
     }
-    const expense = await Expense.create({
+    const expense = await writeExpense(groupId, res, () => Expense.create({
       group: groupId,
       title: title.trim(),
       date: date ? new Date(date + "T00:00:00+05:30") : undefined,
       ...financials,
       createdBy: userId,
-    });
+    }));
+    if (!expense) return;
 
     await expense.populate("paidBy.user", "name email");
     await expense.populate("splits.user", "name email");
@@ -194,11 +196,12 @@ export const updateExpense = async (req: AuthRequest, res: Response): Promise<vo
       Object.assign(changes, financials);
     }
 
-    const expense = await Expense.findByIdAndUpdate(
+    const expense = await writeExpense(String(original.group), res, () => Expense.findByIdAndUpdate(
       expenseId,
       { $set: changes },
       { returnDocument: "after", runValidators: true },
-    ).populate("paidBy.user splits.user", "name email");
+    ).populate("paidBy.user splits.user", "name email"));
+    if (expense === undefined) return;
     if (!expense) {
       res.status(404).json({ message: "Expense not found" });
       return;
@@ -287,7 +290,7 @@ export const deleteExpense = async (
       return;
     }
 
-    await expense.deleteOne();
+    if (!await writeExpense(String(expense.group), res, () => expense.deleteOne())) return;
 
     io.to(`group:${expense.group}`).emit("expense:deleted", {
       expenseId: String(expense._id),

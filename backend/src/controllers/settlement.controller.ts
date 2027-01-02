@@ -1,3 +1,4 @@
+import { lockGroup } from "../utils/groupLock.js";
 import { isId } from "../utils/validation.js";
 import { Response } from "express";
 import { Settlement } from "../models/settlement.model.js";
@@ -35,26 +36,6 @@ export async function groupBalances(groupId: string) {
       amount: s.amount,
       status: s.status,
     })),
-  );
-}
-
-// Serialize settlement checks and writes even on standalone MongoDB.
-// The expiry releases a lock if the server stops mid-request.
-async function lockGroup(groupId: string) {
-  const until = new Date(Date.now() + 60000);
-  const group = await Group.findOneAndUpdate(
-    { _id: groupId, $or: [
-      { settlementLockUntil: null },
-      { settlementLockUntil: { $lte: new Date() } },
-    ] },
-    { $set: { settlementLockUntil: until } },
-    { timestamps: false },
-  );
-  if (!group) return null;
-  return () => Group.updateOne(
-    { _id: groupId, settlementLockUntil: until },
-    { $unset: { settlementLockUntil: 1 } },
-    { timestamps: false },
   );
 }
 
