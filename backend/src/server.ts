@@ -15,11 +15,19 @@ export const io = new Server(server, {
   },
 });
 
+// Inactive rooms only need a refresh signal, never another group's expense data.
+export function notifyBalances(groupId: string, members: readonly unknown[]) {
+  io.to(members.map(id => "user:" + id))
+    .except("group:" + groupId)
+    .emit("balances:changed", { groupId });
+}
+
 io.use(socketAuth);
 
 io.on("connection", (socket) => {
   console.log("User connected:", socket.id);
 
+  socket.join(`user:${socket.data.userId}`);
   registerGroupEvents(socket);
 
   socket.on("disconnect", () => {

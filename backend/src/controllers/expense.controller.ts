@@ -6,7 +6,7 @@ import { Expense } from "../models/expense.model.js";
 import { Group } from "../models/group.model.js";
 import { AuthRequest } from "../middlewares/auth.middleware.js";
 import { isMoney, amountsMatch, calculateEqualSplits, calculatePercentageSplits } from "../utils/splitEngine.js";
-import { io } from "../server.js";
+import { io, notifyBalances } from "../server.js";
 
 interface PaidByInput {
   user: string;
@@ -129,6 +129,7 @@ export const createExpense = async (
     await expense.populate("paidBy.user", "name email");
     await expense.populate("splits.user", "name email");
 
+    notifyBalances(String(expense.group), group.members);
     io.to(`group:${expense.group}`).emit("expense:created", { expense });
 
     res.status(201).json({ expense });
@@ -206,6 +207,7 @@ export const updateExpense = async (req: AuthRequest, res: Response): Promise<vo
       res.status(404).json({ message: "Expense not found" });
       return;
     }
+    notifyBalances(String(expense.group), group.members);
     io.to(`group:${expense.group}`).emit("expense:updated", { expense });
     res.status(200).json({ expense });
   } catch {
@@ -292,6 +294,7 @@ export const deleteExpense = async (
 
     if (!await writeExpense(String(expense.group), res, () => expense.deleteOne())) return;
 
+    notifyBalances(String(expense.group), group.members);
     io.to(`group:${expense.group}`).emit("expense:deleted", {
       expenseId: String(expense._id),
       groupId: String(expense.group),

@@ -10,7 +10,7 @@ import {
   simplifyDebts,
   isMoney,
 } from "../utils/splitEngine.js";
-import { io } from "../server.js";
+import { io, notifyBalances } from "../server.js";
 
 export async function groupBalances(groupId: string) {
   const expenses = await Expense.find({ group: groupId });
@@ -121,6 +121,7 @@ export const createSettlement = async (
     await settlement.populate("from", "name email upiId");
     await settlement.populate("to", "name email upiId");
 
+    notifyBalances(groupId, unlock.members);
     io.to(`group:${groupId}`).emit("settlement:created", { settlement });
 
     res.status(201).json({ settlement });
@@ -191,6 +192,7 @@ export const confirmSettlement = async (
     await settlement.populate("from", "name email upiId");
     await settlement.populate("to", "name email upiId");
 
+    notifyBalances(groupId, unlock.members);
     io.to(`group:${settlement.group}`).emit("settlement:updated", {
       settlement,
     });
@@ -270,6 +272,7 @@ export const getGroupBalances = async (
     }
 
     const netBalances = await groupBalances(String(groupId));
+    for (const member of group.members) netBalances[String(member._id)] ??= 0;
     const simplifiedTransactions = simplifyDebts(netBalances);
 
     res.status(200).json({
