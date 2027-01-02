@@ -53,7 +53,9 @@ export const calculateNetBalances = (
   const balances: Record<string, number> = {};
 
   const addBalance = (userId: string, delta: number) => {
-    balances[userId] = (balances[userId] ?? 0) + Math.round(delta * 100);
+    const next = (balances[userId] ?? 0) + Math.round(delta * 100);
+    if (!Number.isSafeInteger(next)) throw new Error("Invalid balance in paise");
+    balances[userId] = next;
   };
 
   for (const expense of expenses) {
@@ -71,6 +73,8 @@ export const calculateNetBalances = (
     addBalance(settlement.to, -settlement.amount);
   }
 
+  const total = Object.values(balances).reduce((sum, amount) => sum + BigInt(amount), 0n);
+  if (total !== 0n) throw new Error("Group balances must sum to zero");
   for (const id of Object.keys(balances)) balances[id] = balances[id]! / 100;
   return balances;
 };
@@ -90,10 +94,21 @@ export const simplifyDebts = (
     }
   }
 
-  debtors.sort((a, b) => b.amount - a.amount);
-  creditors.sort((a, b) => b.amount - a.amount);
+  const byAmount = (a: IBalanceEntry, b: IBalanceEntry) =>
+    b.amount - a.amount || a.userId.localeCompare(b.userId);
+  debtors.sort(byAmount);
+  creditors.sort(byAmount);
 
   const transactions: ISimplifiedTransaction[] = [];
+  // Clear exact pairs first so a larger debt need not split a smaller payment.
+  for (const debtor of debtors) {
+    const match = creditors.find(creditor => creditor.amount === debtor.amount);
+    if (!match) continue;
+    transactions.push({ from: debtor.userId, to: match.userId, amount: debtor.amount / 100 });
+    debtor.amount = 0;
+    match.amount = 0;
+  }
+
   let i = 0;
   let j = 0;
 
